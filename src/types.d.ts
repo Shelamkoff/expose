@@ -66,7 +66,8 @@ export interface ToolbarButtonConfig {
   toggle?: boolean
   active?: boolean
   visible?(slide: SlideData): boolean
-  onClick(): void | Promise<void>
+  /** Return values are ignored and rejected asynchronous handlers are reported. */
+  onClick(): void
   onStateChange?(active: boolean): string | void
 }
 

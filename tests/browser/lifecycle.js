@@ -20,10 +20,42 @@ function installDocumentListenerTracker() {
 }
 
 const activeDocumentListeners = installDocumentListenerTracker()
-const { Expose } = await import('../../src/index.js')
+const { AnimationManager, Expose } = await import('../../src/index.js')
 const { ZoomManager } = await import('../../src/ZoomManager.js')
 const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR42mNk+M/wHwAF/gL+Av7lWQAAAABJRU5ErkJggg=='
 const slides = [1, 2, 3].map(index => ({ src: pixel, alt: `Image ${index}` }))
+
+async function exerciseBuiltInAnimations() {
+  const animations = [
+    'blinds', 'blur', 'cube', 'drop', 'fade', 'flip', 'fold', 'glitch', 'iris',
+    'none', 'puzzle', 'rotate', 'scatter', 'slide', 'stack', 'swirl', 'wipe', 'zoom-in',
+  ]
+  const errors = []
+  const logError = console.error
+  console.error = (...args) => errors.push(args.map(String).join(' '))
+  try {
+    for (const animation of animations) {
+      assert(AnimationManager.get(animation), `Built-in animation "${animation}" was not registered`)
+      const gallery = new Expose(slides, { animation, animationDuration: 15, preload: 1 })
+      try {
+        await gallery.open(0)
+        const overlay = document.querySelector('.expose')
+        assert(overlay?.style.opacity === '1', `Animation "${animation}" left its overlay transparent`)
+        await gallery.next()
+        assert(gallery.getIndex() === 1, `Animation "${animation}" did not navigate`)
+        const visible = [...overlay.querySelectorAll('.expose__slide')].filter(el => el.style.display !== 'none')
+        assert(visible.length === 1 && visible[0].querySelector('img')?.alt === 'Image 2',
+          `Animation "${animation}" revealed the wrong slide`)
+        assert(visible[0].children.length === 1 && visible[0].querySelector('img').style.visibility === '',
+          `Animation "${animation}" left transition content behind`)
+        await gallery.close()
+        assert(!gallery.isOpen() && !overlay.isConnected, `Animation "${animation}" did not close`)
+      } finally { gallery.destroy() }
+      assert(errors.length === 0, `Animation "${animation}" reported an error: ${errors.join('; ')}`)
+    }
+  } finally { console.error = logError }
+  return animations.length
+}
 
 async function run() {
   const baselineListeners = activeDocumentListeners()
@@ -211,6 +243,33 @@ async function run() {
   assert(document.querySelector('.expose__image')?.src.includes('image/png'), 'replacement image was not rendered')
   noPreload.destroy()
 
+  let reentrant
+  let retired = 0
+  let released = 0
+  const replacement = {
+    src: () => ({
+      element: Object.assign(document.createElement('span'), { textContent: 'Replacement slide' }),
+      destroy() { released++ },
+    }),
+  }
+  customElements.define('expose-replacing-slide', class extends HTMLElement {
+    connectedCallback() { reentrant.setSlides([replacement]) }
+  })
+  reentrant = new Expose([{
+    src: () => ({
+      element: document.createElement('expose-replacing-slide'),
+      destroy() { retired++ },
+    }),
+  }], { animation: 'none', preload: 0 })
+  await reentrant.open()
+  assert(reentrant.getSlide() === replacement, 'connectedCallback did not replace the slide')
+  const wrappers = [...document.querySelectorAll('.expose__slide')]
+  assert(wrappers.length === 1 && wrappers[0].textContent === 'Replacement slide',
+    'connecting stale content left an extra slide in the overlay')
+  assert(retired === 1, 'replaced content was not released exactly once')
+  reentrant.destroy()
+  assert(released === 1, 'the active replacement was no longer owned at teardown')
+
   const manySlides = Array.from({ length: 75 }, (_, i) => ({ src: pixel, alt: String(i) }))
   const bounded = new Expose(manySlides, { animation: 'none', preload: 1, loop: false })
   await bounded.open()
@@ -319,7 +378,10 @@ async function run() {
       fixed.style.left = '20px'
       fixed.style.top = '20px'
       fixed.textContent = 'Fixed action'
-      root.append(fixed, editor)
+      const skipped = document.createElement('button')
+      skipped.tabIndex = -2
+      skipped.textContent = 'Programmatic action'
+      root.append(skipped, fixed, editor)
       return root
     },
   }], { animation: 'none', navigation: false })
@@ -337,10 +399,11 @@ async function run() {
     'focus trap moved outside the dialog instead of wrapping to Close')
   fixedFocus.destroy()
 
+  const animations = await exerciseBuiltInAnimations()
   assert(activeDocumentListeners() === baselineListeners, 'Expose leaked document listeners')
   assert(!document.querySelector('.expose'), 'Expose leaked an overlay')
   assert(!document.documentElement.classList.contains('expose-noscroll'), 'Expose leaked the body scroll lock')
-  return { flows: 12, listeners: activeDocumentListeners() }
+  return { flows: 13, animations, listeners: activeDocumentListeners() }
 }
 
 try {

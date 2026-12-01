@@ -1,11 +1,17 @@
 import { spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
-import { chromium } from 'playwright'
+import { chromium, firefox, webkit } from 'playwright'
 
 const host = '127.0.0.1'
 const port = Number(process.env.PORT ?? 4173)
 const entry = '/tests/browser/lifecycle.html'
 const url = `http://${host}:${port}${entry}`
+const engines = { chromium, firefox, webkit }
+const engineName = process.env.EXPOSE_BROWSER || 'chromium'
+const engine = Object.hasOwn(engines, engineName) ? engines[engineName] : null
+if (!engine) throw new RangeError(`Unsupported Expose test browser: ${engineName}`)
+const executablePath = process.env.EXPOSE_BROWSER_EXECUTABLE_PATH
+  || (engine === chromium ? process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH : undefined)
 
 const server = spawn(process.execPath, ['scripts/dev-server.mjs'], {
   env: { ...process.env, HOST: host, PORT: String(port) },
@@ -45,7 +51,11 @@ try {
   const aliveResponse = await fetch(url)
   if (!aliveResponse.ok) throw new Error('Demo server crashed after directory request')
 
-  browser = await chromium.launch({ headless: true })
+  browser = await engine.launch({
+    headless: true,
+    executablePath: executablePath || undefined,
+  })
+  console.log(`Browser: ${engineName} ${browser.version()}`)
   const page = await browser.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))

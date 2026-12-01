@@ -272,7 +272,7 @@ Stop animation-owned timers and frames when the signal aborts. A failing custom 
 - [Download](src/plugins/download/README.md) — slide download/open action.
 - [Fullscreen](src/plugins/fullscreen/README.md) — Fullscreen API integration.
 
-Plugin installation and teardown hooks are synchronous. Returning a Promise from `install()` is rejected; rejected teardown Promises are observed and logged but cannot be awaited by `destroy()`. Retained plugin contexts become inactive after installation rollback or gallery destruction; using one to register events, toolbar buttons or gestures throws. Plugins may only be installed while the gallery is closed. A stateful plugin instance may belong to one live gallery at a time.
+Plugin hooks are synchronous. Expose throws a `TypeError` when `install(context)` returns a Promise and logs rejected teardown promises during cleanup. Plugins can be installed while the gallery is closed. Each plugin instance belongs to one live gallery at a time. Installation rollback and gallery destruction revoke the context.
 
 ## Creating a plugin
 
@@ -333,15 +333,10 @@ Open `http://127.0.0.1:4173/`.
 ## Verification
 
 ```bash
-npm install
-npm test
-npm run typecheck
-npm run build
+npm ci
 npx playwright install chromium
-npm run test:browser
+npm run check
 ```
-
-`npm run check` runs all four checks after Chromium is installed. GitHub Actions runs the same verification on `master`.
 
 ## Package exports
 

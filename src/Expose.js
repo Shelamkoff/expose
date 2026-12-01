@@ -140,6 +140,9 @@ export class Expose {
   /** @type {AbortController | null} */
   #animationController = null
 
+  /** @type {{ from: number, to: number, generation: number } | null} */
+  #navigationWindow = null
+
   /** @type {Promise<void> | null} */
   #closePromise = null
 
@@ -188,6 +191,9 @@ export class Expose {
   /** @type {Map<number, { el: HTMLElement, transformEl: HTMLElement, cleanup?: () => void }>} */
   #slideElements = new Map()
 
+  /** @type {Map<number, number>} In-flight slide indices and their lifecycle generations. */
+  #renderingSlides = new Map()
+
   /* ── Core modules ── */
   /** @type {SlideRenderer} */
   #renderer
@@ -205,6 +211,9 @@ export class Expose {
   /* ── Plugins ── */
   /** @type {Map<string, { plugin: import('./types').ExposePlugin, context: import('./types').PluginContext, cleanupContext: () => void }>} */
   #plugins = new Map()
+
+  /** @type {Set<string>} */
+  #installingPlugins = new Set()
 
   /**
    * Register a custom animation globally.
@@ -224,8 +233,8 @@ export class Expose {
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
       throw new TypeError('Expose: options must be an object')
     }
-    slides.forEach(validateSlide)
     this.#slides = [...slides]
+    for (const slide of this.#slides) validateSlide(slide)
     this.#options = validateOptions({
       ...DEFAULTS,
       ...options,
@@ -261,20 +270,24 @@ export class Expose {
     if (this.#isOpen) {
       throw new Error('Cannot install a plugin while Expose is open')
     }
-    if (!plugin || typeof plugin.name !== 'string' || !plugin.name || typeof plugin.install !== 'function') {
+    const name = plugin?.name
+    if (typeof name !== 'string' || !name || typeof plugin.install !== 'function') {
       throw new TypeError('Plugin must define a non-empty name and an install(context) function')
     }
-    if (this.#plugins.has(plugin.name)) {
-      throw new Error(`Plugin "${plugin.name}" is already installed`)
+    if (this.#plugins.has(name) || this.#installingPlugins.has(name)) {
+      throw new Error(`Plugin "${name}" is already installed`)
     }
     if (ownedPluginInstances.has(plugin)) {
-      throw new Error(`Plugin "${plugin.name}" is already owned by another Expose instance`)
+      throw new Error(`Plugin "${name}" is already owned by another Expose instance`)
     }
 
     const { context, cleanup } = this.#createPluginContext()
+    this.#installingPlugins.add(name)
     ownedPluginInstances.add(plugin)
     try {
       const installed = plugin.install(context)
+      const asyncInstall = installed && typeof installed.then === 'function'
+      if (asyncInstall) void Promise.resolve(installed).catch(() => {})
       // An installer can synchronously destroy/open its owner. Do not publish
       // a plugin into a gallery that is no longer eligible for installation.
       if (this.#destroyed || this.#isOpen) {
@@ -282,16 +295,17 @@ export class Expose {
       }
       // use() is synchronous by design. Silently accepting Promise-returning
       // installers would leak asynchronous failures and late registrations.
-      if (installed && typeof installed.then === 'function') {
-        void Promise.resolve(installed).catch(() => {})
+      if (asyncInstall) {
         throw new TypeError('Expose: plugin install() must be synchronous (Promise returned)')
       }
-      this.#plugins.set(plugin.name, { plugin, context, cleanupContext: cleanup })
+      this.#plugins.set(name, { plugin, context, cleanupContext: cleanup })
     } catch (error) {
       destroyPlugin(plugin, () => { /* preserve the installation error */ })
       cleanup()
       ownedPluginInstances.delete(plugin)
       throw error
+    } finally {
+      this.#installingPlugins.delete(name)
     }
     return this
   }
@@ -588,6 +602,7 @@ export class Expose {
     this.#releaseOpenResources()
 
     this.#isOpen = false
+    this.#closing = false
     this.#events.emit('close:complete')
   }
 
@@ -638,8 +653,9 @@ export class Expose {
     this.#assertAlive()
     this.#assertNotClosing()
     if (!Array.isArray(slides)) throw new TypeError('Expose: slides must be an array')
-    slides.forEach(validateSlide)
-    this.#slides = [...slides]
+    const nextSlides = [...slides]
+    for (const slide of nextSlides) validateSlide(slide)
+    this.#slides = nextSlides
     // Closed galleries retain the selection, but it must remain valid after
     // replacing the collection with a shorter (or empty) one.
     if (!this.#isOpen) {
@@ -697,10 +713,17 @@ export class Expose {
     validateSlide(slide)
     this.#slides.push(slide)
     if (this.#isOpen) {
+      const generation = this.#lifecycleVersion
+      const isCurrent = () => !this.#destroyed && this.#lifecycleVersion === generation
       this.#preloadNeighbors()
-      this.#evictOutsideWindow()
-      this.#syncNavigation()
-      this.#updateToolbar()
+      if (!isCurrent()) return
+      if (!this.#closing) this.#evictOutsideWindow()
+      if (!isCurrent()) return
+      if (!this.#closing) {
+        this.#syncNavigation()
+        this.#updateToolbar()
+      }
+      if (!isCurrent()) return
     }
     this.#events.emit('slides:change', { slides: this.getSlides() })
   }
@@ -960,9 +983,11 @@ export class Expose {
       'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"])',
     )].filter(element => {
       if (!(element instanceof HTMLElement) || element.getClientRects().length === 0) return false
+      if (element.hasAttribute('tabindex') && element.tabIndex < 0) return false
+      if (element.matches(':disabled') || element.closest('[inert]')) return false
       // offsetParent is null for *visible* position:fixed controls. Check
       // actual visibility rather than relying on that DOM property.
-      return getComputedStyle(element).visibility !== 'hidden'
+      return getComputedStyle(element).visibility === 'visible'
     })
     if (focusable.length === 0) {
       event.preventDefault()
@@ -1041,14 +1066,22 @@ export class Expose {
    * @param {number} index
    */
   #renderSlide(index) {
-    if (this.#slideElements.has(index)) return
+    const container = this.#slideContainer
+    if (!container || this.#destroyed || this.#closing || this.#slideElements.has(index)) return
 
     const slide = this.#slides[index]
     if (!slide) return
 
-    const container = this.#slideContainer
     const generation = this.#lifecycleVersion
-    const { element, cleanup } = this.#renderer.render(slide)
+    if (this.#renderingSlides.get(index) === generation) return
+    this.#renderingSlides.set(index, generation)
+    let rendered
+    try {
+      rendered = this.#renderer.render(slide)
+    } finally {
+      if (this.#renderingSlides.get(index) === generation) this.#renderingSlides.delete(index)
+    }
+    const { element, cleanup } = rendered
 
     // User render callbacks can replace slides or tear down the gallery.
     // Never attach obsolete content or leak its renderer-owned resources.
@@ -1067,8 +1100,13 @@ export class Expose {
     wrapper.style.display = 'none'
     wrapper.appendChild(transformEl)
 
-    this.#slideContainer.appendChild(wrapper)
-    this.#slideElements.set(index, { el: wrapper, transformEl, cleanup })
+    const entry = { el: wrapper, transformEl, cleanup }
+    // Connecting a custom element can synchronously replace or destroy its slide.
+    // Register the wrapper first so reentrant teardown can release it.
+    this.#slideElements.set(index, entry)
+    container.appendChild(wrapper)
+    if (this.#destroyed || this.#closing || this.#lifecycleVersion !== generation
+      || this.#slideElements.get(index) !== entry) return
 
     this.#events.emit('slide:load', { index, element: wrapper })
   }
@@ -1083,34 +1121,52 @@ export class Expose {
   }
 
   #preloadNeighbors() {
-    const preload = Math.min(this.#options.preload ?? 1, Math.max(0, this.#slides.length - 1))
+    if (this.#slideElements.size === this.#slides.length) return
+    const index = this.#currentIndex
+    const generation = this.#lifecycleVersion
+    const isCurrent = () => !this.#closing && !this.#destroyed
+      && this.#lifecycleVersion === generation && this.#currentIndex === index
+    const preload = Math.min(this.#options.preload ?? 1, this.#furthestSlideDistance())
     for (let offset = 1; offset <= preload; offset++) {
-      const next = this.#resolveIndex(this.#currentIndex + offset)
-      const prev = this.#resolveIndex(this.#currentIndex - offset)
+      const next = this.#resolveIndex(index + offset)
       if (next !== null) this.#renderSlide(next)
-      if (prev !== null) this.#renderSlide(prev)
+      if (!isCurrent()) return
+      const prev = this.#resolveIndex(index - offset)
+      if (prev !== null && prev !== next) this.#renderSlide(prev)
+      if (!isCurrent() || this.#slideElements.size === this.#slides.length) return
     }
+  }
+
+  #furthestSlideDistance() {
+    const count = this.#slides.length
+    return this.#options.loop ? Math.floor(count / 2)
+      : Math.max(this.#currentIndex, count - 1 - this.#currentIndex)
   }
 
   /** Keep only the selected slide and its configured preload window. */
   #evictOutsideWindow() {
     if (this.#currentIndex < 0) return
+    const preload = this.#options.preload ?? 1
+    if (preload >= this.#furthestSlideDistance()) return
+    const { loop } = this.#options
+    const index = this.#currentIndex
+    const count = this.#slides.length
     const generation = this.#lifecycleVersion
-    const keep = new Set([this.#currentIndex])
-    const preload = Math.min(this.#options.preload ?? 1, Math.max(0, this.#slides.length - 1))
-    for (let offset = 1; offset <= preload; offset++) {
-      const next = this.#resolveIndex(this.#currentIndex + offset)
-      const prev = this.#resolveIndex(this.#currentIndex - offset)
-      if (next !== null) keep.add(next)
-      if (prev !== null) keep.add(prev)
-    }
-    for (const [index, entry] of this.#slideElements) {
-      if (keep.has(index)) continue
-      this.#slideElements.delete(index)
+    const navigation = this.#navigationWindow
+    const retained = navigation?.generation === generation ? navigation : null
+    for (const [entryIndex, entry] of this.#slideElements) {
+      // Reentrant additions can change the preload window while navigation
+      // still needs both its outgoing slide and its pending destination.
+      if (retained && (entryIndex === retained.from || entryIndex === retained.to)) continue
+      const distance = Math.abs(entryIndex - index)
+      if (distance <= preload || (loop && count - distance <= preload)) continue
+      this.#slideElements.delete(entryIndex)
       this.#disposeSlideEntry(entry)
       // Cleanup callbacks may synchronously replace the slide collection.
       // The old eviction window must not consume the new generation's DOM.
-      if (this.#destroyed || this.#closing || this.#lifecycleVersion !== generation) return
+      if (this.#destroyed || this.#closing || this.#lifecycleVersion !== generation
+        || this.#currentIndex !== index || this.#slides.length !== count
+        || this.#navigationWindow !== navigation) return
     }
   }
 
@@ -1137,6 +1193,8 @@ export class Expose {
   async #goToAnimated(index, direction) {
     const prevIndex = this.#currentIndex
     const lifecycleVersion = this.#lifecycleVersion
+    const navigation = { from: prevIndex, to: index, generation: lifecycleVersion }
+    this.#navigationWindow = navigation
     this.#isAnimating = true
 
     let currentEntry
@@ -1171,6 +1229,7 @@ export class Expose {
     } finally {
       const stillCurrent = this.#lifecycleVersion === lifecycleVersion
       this.#resetTransitionStyles(currentEntry?.el, nextEntry?.el, stillCurrent)
+      if (this.#navigationWindow === navigation) this.#navigationWindow = null
       if (stillCurrent) this.#isAnimating = false
     }
 

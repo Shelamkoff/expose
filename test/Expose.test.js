@@ -169,6 +169,21 @@ test('rendered slide count remains limited when traversing a large gallery', asy
   } finally { gallery.destroy() }
 }))
 
+test('looping preloads both wrapped sides and evicts only distant slides', async () => withDOM(async ({ document }) => {
+  const gallery = new Expose(slides(6), { preload: 2, animation: 'none' })
+  const loaded = []
+  gallery.on('slide:load', ({ index }) => loaded.push(index))
+
+  try {
+    await gallery.open(0)
+    assert.deepEqual(loaded, [0, 1, 5, 2, 4])
+    await gallery.goTo(3)
+    assert.deepEqual(loaded, [0, 1, 5, 2, 4, 3])
+    const mounted = document.querySelectorAll('.expose__image').map(image => image.src).sort()
+    assert.deepEqual(mounted, [1, 2, 3, 4, 5].map(index => `/image-${index}.jpg`))
+  } finally { gallery.destroy() }
+}))
+
 test('evicted custom renderers release their owned resources', async () => withDOM(async ({ document }) => {
   let destroyed = 0
   const custom = Array.from({ length: 9 }, () => ({
@@ -209,6 +224,131 @@ test('close prevents navigation during its same-tick microtask gap', async () =>
     await gallery.next()
     assert.equal(gallery.getIndex(), 0)
     await closing
+    assert.equal(gallery.isOpen(), false)
+  } finally { gallery.destroy() }
+}))
+
+test('closing from the first preloaded slide stops invoking further renderers', async () => withDOM(async ({ document }) => {
+  const rendered = []
+  const gallery = new Expose([0, 1, 2].map(index => ({
+    src() {
+      rendered.push(index)
+      return document.createElement('div')
+    },
+  })), { preload: 1, animation: 'none' })
+
+  try {
+    let closing
+    gallery.on('slide:load', ({ index }) => {
+      if (index === 1) closing = gallery.close()
+    })
+    await gallery.open(0)
+    await closing
+    assert.deepEqual(rendered, [0, 1])
+    assert.equal(gallery.isOpen(), false)
+  } finally { gallery.destroy() }
+}))
+
+test('adding a slide from a renderer does not render the same preloaded slide twice', async () => withDOM(async ({ document }) => {
+  let additions = 0
+  let renders = 0
+  let disposals = 0
+  const gallery = new Expose([
+    ...slides(1),
+    {
+      src() {
+        renders++
+        if (additions++ === 0) gallery.addSlide({ src: '/extra.jpg' })
+        return { element: document.createElement('div'), destroy() { disposals++ } }
+      },
+    },
+  ], { preload: 1, animation: 'none' })
+
+  try {
+    await gallery.open(0)
+    assert.equal(gallery.getSlides().length, 3)
+    assert.equal(renders, 1)
+    assert.equal(document.querySelectorAll('.expose__slide').length, 3)
+  } finally { gallery.destroy() }
+  assert.equal(disposals, 1)
+}))
+
+test('adding a slide whose preload replaces the collection skips the obsolete change event', async () => withDOM(async () => {
+  const replacement = { src: '/replacement.jpg' }
+  const gallery = new Expose(slides(1), { preload: 1, animation: 'none' })
+  const events = []
+  gallery.on('slide:load', ({ index }) => {
+    if (index === 1) gallery.setSlides([replacement])
+  })
+  gallery.on('slides:change', ({ slides: current }) => events.push(current))
+
+  try {
+    await gallery.open(0)
+    gallery.addSlide({ src: '/addition.jpg' })
+    assert.deepEqual(gallery.getSlides(), [replacement])
+    assert.deepEqual(events, [[replacement]])
+  } finally { gallery.destroy() }
+}))
+
+test('adding a slide from the navigation target load keeps that target mounted', async () => withDOM(async ({ document }) => {
+  const gallery = new Expose(slides(3), { preload: 0, animation: 'none' })
+  gallery.on('slide:load', ({ index }) => {
+    if (index === 2) gallery.addSlide({ src: '/addition.jpg' })
+  })
+
+  try {
+    await gallery.open(0)
+    await gallery.goTo(2)
+    assert.equal(gallery.getIndex(), 2)
+    assert.equal(document.querySelector('.expose__image')?.src, '/image-2.jpg')
+    assert.equal(gallery.getSlides().length, 4)
+  } finally { gallery.destroy() }
+}))
+
+test('adding a slide during navigation keeps the outgoing wrapper until the transition ends', async () => withDOM(async ({ document }) => {
+  let release
+  let started
+  const pending = new Promise(resolve => { release = resolve })
+  const transitionStarted = new Promise(resolve => { started = resolve })
+  Expose.registerAnimation('pending-slide-addition-test', {
+    enter() {},
+    exit() {},
+    transition(current) {
+      started(current)
+      return pending
+    },
+  })
+  const gallery = new Expose(slides(3), { preload: 0, animation: 'pending-slide-addition-test' })
+
+  try {
+    await gallery.open(0)
+    const navigation = gallery.goTo(2)
+    const outgoing = await transitionStarted
+    gallery.addSlide({ src: '/addition.jpg' })
+    assert.ok(outgoing.isConnected, 'the active transition still needs the outgoing slide')
+    release()
+    await navigation
+    assert.equal(outgoing.isConnected, false)
+    assert.equal(document.querySelector('.expose__image')?.src, '/image-2.jpg')
+  } finally {
+    release()
+    gallery.destroy()
+  }
+}))
+
+test('a close:complete listener can reopen and render the gallery immediately', async () => withDOM(async ({ document }) => {
+  const gallery = new Expose(slides(3), { preload: 0, animation: 'none' })
+  try {
+    await gallery.open(0)
+    let reopen
+    gallery.once('close:complete', () => { reopen = gallery.open(2) })
+    await gallery.close()
+    await reopen
+
+    assert.equal(gallery.isOpen(), true)
+    assert.equal(gallery.getIndex(), 2)
+    assert.equal(document.querySelector('.expose__image')?.src, '/image-2.jpg')
+    await gallery.close()
     assert.equal(gallery.isOpen(), false)
   } finally { gallery.destroy() }
 }))
@@ -403,6 +543,19 @@ test('destroying from a close listener avoids animating a removed overlay', asyn
     gallery.destroy()
   }
 }))
+
+test('sparse slide arrays are rejected before creating or replacing the collection', () => {
+  const sparse = Array(2)
+  sparse[1] = { src: '/valid.jpg' }
+  assert.throws(() => new Expose(sparse), /each slide must be an object/)
+
+  const original = slides(1)
+  const gallery = new Expose(original)
+  try {
+    assert.throws(() => gallery.setSlides(sparse), /each slide must be an object/)
+    assert.deepEqual(gallery.getSlides(), original)
+  } finally { gallery.destroy() }
+})
 
 test('setSlides while closed preserves a valid selected index and nullable slide contract', async () => withDOM(async () => {
   const gallery = new Expose(slides(4), { animation: 'none' })

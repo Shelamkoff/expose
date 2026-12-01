@@ -48,7 +48,7 @@ gallery.use(plugin)
 
 const toolbar = new Toolbar({ toolbar: ['counter'] }, { close: () => gallery.close() })
 toolbar.appendCloseButton()
-toolbar.addButton({ name: 'example', icon: '<svg></svg>', onClick() {} })
+toolbar.addButton({ name: 'example', icon: '<svg></svg>', onClick: () => 1 })
 toolbar.removeButton('example')
 toolbar.destroy()
 

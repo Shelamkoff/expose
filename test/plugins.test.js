@@ -20,6 +20,41 @@ test('a failed plugin installation is atomic', () => {
   gallery.destroy()
 })
 
+test('a nested installation cannot overwrite a plugin of the same name', () => {
+  const gallery = new Expose([])
+  const nested = { name: 'duplicate', install() {} }
+  let duplicateError
+  const plugin = {
+    name: 'duplicate',
+    install() {
+      try { gallery.use(nested) } catch (error) { duplicateError = error }
+    },
+  }
+  const other = new Expose([])
+
+  try {
+    gallery.use(plugin)
+    assert.match(duplicateError?.message ?? '', /already installed/)
+    assert.equal(gallery.getPlugin('duplicate'), plugin)
+    assert.doesNotThrow(() => other.use(nested))
+  } finally {
+    gallery.destroy()
+    other.destroy()
+  }
+})
+
+test('a rejected async install is observed even if it destroys the gallery', async () => {
+  const gallery = new Expose([])
+  assert.throws(() => gallery.use({
+    name: 'async-destroy',
+    async install() {
+      gallery.destroy()
+      throw new Error('Rejected after destruction')
+    },
+  }), /invalidated/)
+  await new Promise(resolve => setImmediate(resolve))
+})
+
 test('plugin context preserves variadic custom events and deeply protects options', () => {
   const toolbarItem = { name: 'host', icon: 'H', onClick() {} }
   const gallery = new Expose([], { toolbar: [toolbarItem] })

@@ -1,6 +1,6 @@
 {
   "name": "@shelamkoff/expose",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Framework-agnostic fullscreen lightbox and media gallery with animations, zoom, thumbnails, video, iframes, and composable plugins",
   "type": "module",
   "sideEffects": [
@@ -25,11 +25,12 @@
     "build": "node scripts/build-package.mjs",
     "demo": "node scripts/dev-server.mjs /index.html",
     "test": "node --test",
-    "prepublishOnly": "npm test && npm run typecheck",
+    "prepublishOnly": "npm run check",
     "prepack": "npm run build",
     "test:browser": "node scripts/run-browser-tests.mjs",
+    "test:package": "node scripts/check-package.mjs",
     "typecheck": "tsc --project tsconfig.types.json --noEmit",
-    "check": "npm test && npm run typecheck && npm run build && npm run test:browser"
+    "check": "npm test && npm run typecheck && npm run test:package && npm run test:browser"
   },
   "dependencies": {
     "@shelamkoff/event-bus": "^1.0.0"
