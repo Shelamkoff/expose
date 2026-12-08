@@ -1,8 +1,9 @@
+import { svgIcon } from '../toolbarIcons.js'
 import { ZoomManager } from '../ZoomManager.js'
 
 const ICONS = {
-  zoomIn: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35M11 8v6M8 11h6"/></svg>',
-  zoomOut: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35M8 11h6"/></svg>',
+  zoomIn: svgIcon([["circle",{"cx":"11","cy":"11","r":"8"}],["path",{"d":"M21 21l-4.35-4.35M11 8v6M8 11h6"}]], 20, false),
+  zoomOut: svgIcon([["circle",{"cx":"11","cy":"11","r":"8"}],["path",{"d":"M21 21l-4.35-4.35M8 11h6"}]], 20, false),
 }
 
 /**

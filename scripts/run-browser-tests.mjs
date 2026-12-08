@@ -68,6 +68,52 @@ try {
   }
   console.log('Browser lifecycle passed:', result)
 
+  const strict = await browser.newPage()
+  const strictErrors = []
+  strict.on('pageerror', error => strictErrors.push(error.message))
+  try {
+    const strictUrl = `http://${host}:${port}/__strict_expose__`
+    await strict.route(strictUrl, route => route.fulfill({
+      contentType: 'text/html',
+      headers: { 'Content-Security-Policy': "require-trusted-types-for 'script'; trusted-types 'none'" },
+      body: `<!doctype html><html><head>
+        <script type="importmap">{"imports":{"@shelamkoff/event-bus":"/node_modules/@shelamkoff/event-bus/dist/index.js"}}</script>
+        <link rel="stylesheet" href="/styles/expose.css">
+        </head><body></body></html>`,
+    }))
+    await strict.goto(strictUrl)
+    const fixture = await strict.evaluate(async () => {
+      const { Expose, createAutoplay, createCaptions, createDownload, createFullscreen,
+        createThumbnails, createTransform, createZoom } = await import('/src/index.js')
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 64
+      const src = canvas.toDataURL()
+      window.strictGallery = new Expose([{ src, caption: 'First' }, { src, caption: 'Second' }], {
+        animation: 'none', animationDuration: 0, loop: false, toolbar: ['counter'],
+        plugins: [createAutoplay({ interval: 10000 }), createCaptions(), createDownload(),
+          createFullscreen(), createThumbnails(), createTransform(), createZoom()],
+      })
+      let enforced = false
+      try { document.createElement('div').innerHTML = '<b>test</b>' }
+      catch (error) { enforced = error instanceof TypeError }
+      await window.strictGallery.open()
+      return { enforced, icons: document.querySelectorAll('.expose button svg').length }
+    })
+    if (engineName === 'chromium' && !fixture.enforced) throw new Error('Trusted Types fixture is not enforced')
+    if (fixture.icons !== 12) throw new Error('Missing built-in navigation/toolbar icons: ' + fixture.icons)
+    await strict.getByRole('button', { name: 'Autoplay', exact: true }).click()
+    await strict.getByRole('button', { name: 'Autoplay', exact: true }).click()
+    await strict.getByRole('button', { name: 'Next slide', exact: true }).click()
+    await strict.waitForFunction(() => window.strictGallery.getIndex() === 1)
+    await strict.getByRole('button', { name: 'Go to slide 1', exact: true }).click()
+    await strict.waitForFunction(() => window.strictGallery.getIndex() === 0)
+    await strict.getByRole('button', { name: 'Close', exact: true }).click()
+    await strict.waitForSelector('.expose', { state: 'detached' })
+    await strict.evaluate(() => window.strictGallery.destroy())
+    if (strictErrors.length) throw new Error(strictErrors.join('; '))
+    console.log('Built-in controls under strict Trusted Types CSP passed')
+  } finally { await strict.close() }
+
   // Exercise the exact root document shipped to GitHub Pages, not merely the
   // gallery unit-test fixture. The dev server's root must resolve index.html.
   const demo = await browser.newPage()

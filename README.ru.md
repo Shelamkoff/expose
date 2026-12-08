@@ -235,7 +235,7 @@ const gallery = new Expose(slides, {
 })
 ```
 
-Кнопка также может определять `className`, `toggle`, `active` и `onStateChange(active)`. Имена кнопок должны быть уникальны. Строка `icon` вставляется как доверенный HTML.
+Кнопка также может определять `className`, `toggle`, `active` и `onStateChange(active)`. Имена кнопок должны быть уникальны. Строка `icon` вставляется как доверенный HTML. Вместо строки можно передать `icon: ownerDocument => ownerDocument.createElement('span')` или вернуть отсоединённый SVG-элемент. `onStateChange` поддерживает тот же тип иконки. Все встроенные элементы управления создаются через DOM API и работают при строгой политике Trusted Types без HTML-политики.
 
 ## Анимации
 

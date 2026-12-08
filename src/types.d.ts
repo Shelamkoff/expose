@@ -58,9 +58,12 @@ export interface AnimationObject {
 
 /* ── Toolbar ── */
 
+/** Trusted HTML or a factory of a fresh detached element in the supplied document. */
+export type ToolbarIcon = string | ((ownerDocument: Document) => HTMLElement | SVGElement)
+
 export interface ToolbarButtonConfig {
   name: string
-  icon: string
+  icon: ToolbarIcon
   title?: string
   className?: string
   toggle?: boolean
@@ -68,7 +71,7 @@ export interface ToolbarButtonConfig {
   visible?(slide: SlideData): boolean
   /** Return values are ignored and rejected asynchronous handlers are reported. */
   onClick(): void
-  onStateChange?(active: boolean): string | void
+  onStateChange?(active: boolean): ToolbarIcon | void
 }
 
 export type ToolbarItem = 'counter' | ToolbarButtonConfig

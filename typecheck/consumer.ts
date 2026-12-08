@@ -49,6 +49,11 @@ gallery.use(plugin)
 const toolbar = new Toolbar({ toolbar: ['counter'] }, { close: () => gallery.close() })
 toolbar.appendCloseButton()
 toolbar.addButton({ name: 'example', icon: '<svg></svg>', onClick: () => 1 })
+toolbar.addButton({
+  name: 'factory', icon: doc => doc.createElement('span'),
+  onStateChange: active => doc => doc.createElement(active ? 'b' : 'i'),
+  onClick() {},
+})
 toolbar.removeButton('example')
 toolbar.destroy()
 

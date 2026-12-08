@@ -1,3 +1,5 @@
+import { isToolbarIcon, setToolbarIcon, svgIcon } from './toolbarIcons.js'
+
 /**
  * Toolbar — always-present core component.
  * Plugins register buttons via PluginContext.toolbar.add().
@@ -89,12 +91,10 @@ export class Toolbar {
   addButton(config) {
     if (this.#destroyed) throw new Error('Toolbar is destroyed')
     if (!config || typeof config.name !== 'string' || config.name.trim() === ''
-      || typeof config.icon !== 'string' || typeof config.onClick !== 'function') {
+      || !isToolbarIcon(config.icon) || typeof config.onClick !== 'function') {
       throw new TypeError('Toolbar button requires a non-empty name, an icon, and onClick()')
     }
     if (this.#buttons.has(config.name)) throw new Error(`Toolbar button "${config.name}" already exists`)
-
-    this.#buttonConfigs.set(config.name, config)
 
     const btn = document.createElement('button')
     btn.type = 'button'
@@ -105,7 +105,9 @@ export class Toolbar {
       btn.title = config.title
     }
     btn.setAttribute('aria-label', config.title || config.name)
-    btn.innerHTML = config.icon
+    setToolbarIcon(btn, config.icon)
+    if (this.#destroyed || this.#buttons.has(config.name)) throw new Error('Toolbar button owner changed during icon creation')
+    this.#buttonConfigs.set(config.name, config)
 
     if (config.toggle) {
       this.#toggleStates.set(config.name, config.active || false)
@@ -126,7 +128,7 @@ export class Toolbar {
           btn.classList.toggle('expose__toolbar-btn--active', active)
           if (config.onStateChange) {
             const newIcon = config.onStateChange(active)
-            if (newIcon) btn.innerHTML = newIcon
+            if (newIcon && this.#buttons.get(config.name) === btn) setToolbarIcon(btn, newIcon)
           }
         }
         const result = config.onClick()
@@ -192,7 +194,7 @@ export class Toolbar {
 
     // First render — build structure
     if (this.#lastIndex === -1) {
-      this.#counterEl.innerHTML = ''
+      this.#counterEl.replaceChildren()
 
       this.#counterPrefix = document.createElement('span')
       this.#counterPrefix.textContent = prefix
@@ -269,7 +271,7 @@ export class Toolbar {
     const config = this.#buttonConfigs.get(name)
     if (config?.onStateChange) {
       const newIcon = config.onStateChange(active)
-      if (newIcon && btn) btn.innerHTML = newIcon
+      if (newIcon && btn && this.#buttons.get(name) === btn) setToolbarIcon(btn, newIcon)
     }
   }
 
@@ -310,7 +312,7 @@ export class Toolbar {
     this.#lastIndex = -1
     this.#counterAnimId += 1
     this.#onClose = null
-    this.#el.innerHTML = ''
+    this.#el.replaceChildren()
     this.#el.remove()
   }
 
@@ -331,7 +333,7 @@ export class Toolbar {
     btn.className = 'expose__toolbar-btn'
     btn.title = 'Close'
     btn.setAttribute('aria-label', 'Close')
-    btn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>'
+    setToolbarIcon(btn, svgIcon([['path', { d: 'M18 6L6 18M6 6l12 12' }]]))
     this.#closeController = new AbortController()
     btn.addEventListener('click', (e) => {
       e.stopPropagation()

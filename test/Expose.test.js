@@ -37,6 +37,14 @@ class Element {
     return element
   }
 
+  replaceChildren(...elements) {
+    for (const element of [...this.children]) element.remove()
+    for (const element of elements) this.appendChild(element)
+  }
+  get parentNode() { return this.parentElement }
+  get ownerDocument() { return globalThis.document }
+  get nodeType() { return 1 }
+
   remove() {
     if (!this.parentElement) return
     this.parentElement.children = this.parentElement.children.filter(child => child !== this)
@@ -121,6 +129,7 @@ async function withDOM(run) {
     activeElement: null,
     fullscreenElement: null,
     createElement: name => new Element(name),
+    createElementNS: (_namespace, name) => new Element(name),
     addEventListener() {},
     removeEventListener() {},
     querySelector: selector => body.querySelector(selector),

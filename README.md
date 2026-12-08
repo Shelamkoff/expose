@@ -239,7 +239,7 @@ const gallery = new Expose(slides, {
 })
 ```
 
-A button may also define `className`, `toggle`, `active`, and `onStateChange(active)`. Button names must be unique. Icon strings are inserted as trusted HTML.
+A button may also define `className`, `toggle`, `active`, and `onStateChange(active)`. Button names must be unique. Icon strings are inserted as trusted HTML. Alternatively, pass `icon: ownerDocument => ownerDocument.createElement('span')` (or return a detached SVG element). `onStateChange` can return the same icon type. All built-in controls use DOM-created SVG and work under strict Trusted Types CSP without an HTML policy.
 
 ## Animations
 

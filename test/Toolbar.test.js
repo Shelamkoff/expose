@@ -15,6 +15,9 @@ class FakeElement {
   }
   appendChild(child) { this.children.push(child); return child }
   append(...children) { this.children.push(...children) }
+  replaceChildren(...children) { this.children = children }
+  get nodeType() { return 1 }
+  get ownerDocument() { return globalThis.document }
   addEventListener(type, handler) { this.handlers.set(type, handler) }
   click() { this.handlers.get('click')?.({ stopPropagation() {} }) }
   setAttribute(name, value) { this.attributes.set(name, value) }
@@ -111,4 +114,34 @@ test('toolbar observes asynchronous and synchronous click errors', async () => {
     console.error = previousError
     globalThis.document = previousDocument
   }
+})
+
+test('toolbar built-ins and element factories work without string HTML sinks', () => {
+  const previousDocument = globalThis.document
+  const create = tag => {
+    const element = new FakeElement(tag)
+    Object.defineProperty(element, 'innerHTML', { set() { throw new TypeError('TrustedHTML required') } })
+    return element
+  }
+  globalThis.document = { createElement: create, createElementNS: (_namespace, tag) => create(tag) }
+  const toolbar = new Toolbar({ toolbar: ['counter'] }, { close() {} })
+  try {
+    let calls = 0
+    toolbar.addButton({
+      name: 'factory', toggle: true,
+      icon: doc => doc.createElement('span'),
+      onStateChange: () => doc => doc.createElementNS('http://www.w3.org/2000/svg', 'svg'),
+      onClick() { calls++ },
+    })
+    toolbar.appendCloseButton()
+    toolbar.updateCounter(0, 3)
+    const button = toolbar.element.children[1]
+    assert.equal(button.children[0].tagName, 'SPAN')
+    button.click()
+    assert.equal(button.children[0].tagName, 'SVG')
+    assert.equal(calls, 1)
+    assert.equal(toolbar.element.children[2].children[0].tagName, 'SVG')
+    toolbar.destroy()
+    assert.equal(toolbar.element.children.length, 0)
+  } finally { toolbar.destroy(); globalThis.document = previousDocument }
 })

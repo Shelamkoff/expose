@@ -2,6 +2,7 @@ import { EventBus } from '@shelamkoff/event-bus'
 import { SlideRenderer } from './SlideRenderer.js'
 import { AnimationManager } from './AnimationManager.js'
 import { Toolbar } from './Toolbar.js'
+import { isToolbarIcon, setToolbarIcon, svgIcon } from './toolbarIcons.js'
 import { lockBodyScroll, unlockBodyScroll, resolveType } from './utils.js'
 
 const ownedPluginInstances = new WeakSet()
@@ -62,7 +63,7 @@ function validateOptions(options) {
       continue
     }
     if (!item || typeof item !== 'object' || typeof item.name !== 'string' || item.name.trim() === ''
-      || typeof item.icon !== 'string' || typeof item.onClick !== 'function') {
+      || !isToolbarIcon(item.icon) || typeof item.onClick !== 'function') {
       throw new TypeError('Expose: toolbar items must be "counter" or valid button configs')
     }
     if (toolbarNames.has(item.name)) throw new TypeError(`Expose: duplicate toolbar item "${item.name}"`)
@@ -395,7 +396,7 @@ export class Expose {
         add: (button) => {
           assertActive()
           if (!button || typeof button.name !== 'string' || button.name.trim() === ''
-            || typeof button.icon !== 'string' || typeof button.onClick !== 'function') {
+            || !isToolbarIcon(button.icon) || typeof button.onClick !== 'function') {
             throw new TypeError('Toolbar button requires a non-empty name, an icon, and onClick()')
           }
           if (this.#toolbarButtons.has(button.name) || this.#options.toolbar.some(
@@ -967,11 +968,11 @@ export class Expose {
       return
     }
     if (!this.#navPrev) {
-      this.#navPrev = this.#createNavButton('prev', '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6l6 6"/></svg>', () => this.prev())
+      this.#navPrev = this.#createNavButton('prev', svgIcon([["path",{"d":"M15 6l-6 6l6 6"}]], 28, true), () => this.prev())
       this.#overlay.appendChild(this.#navPrev)
     }
     if (!this.#navNext) {
-      this.#navNext = this.#createNavButton('next', '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6l-6 6"/></svg>', () => this.next())
+      this.#navNext = this.#createNavButton('next', svgIcon([["path",{"d":"M9 6l6 6l-6 6"}]], 28, true), () => this.next())
       this.#overlay.appendChild(this.#navNext)
     }
   }
@@ -1281,16 +1282,16 @@ export class Expose {
 
   /**
    * @param {string} dir
-   * @param {string} html
+   * @param {import('./types.js').ToolbarIcon} icon
    * @param {() => void} onClick
    * @returns {HTMLButtonElement}
    */
-  #createNavButton(dir, html, onClick) {
+  #createNavButton(dir, icon, onClick) {
     const btn = document.createElement('button')
     btn.type = 'button'
     btn.className = `expose__nav expose__nav--${dir}`
     btn.setAttribute('aria-label', dir === 'prev' ? 'Previous slide' : 'Next slide')
-    btn.innerHTML = html
+    setToolbarIcon(btn, icon)
     btn.addEventListener('click', (e) => {
       e.stopPropagation()
       onClick()

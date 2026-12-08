@@ -65,7 +65,7 @@ export class Thumbnails {
     if (!Array.isArray(slides)) throw new TypeError('Thumbnails: slides must be an array')
     this.#listenerController?.abort()
     this.#listenerController = new AbortController()
-    this.#track.innerHTML = ''
+    this.#track.replaceChildren()
     this.#thumbs = []
     this.#activeIndex = -1
 
@@ -96,7 +96,7 @@ export class Thumbnails {
   destroy() {
     this.#listenerController?.abort()
     this.#listenerController = null
-    this.#track.innerHTML = ''
+    this.#track.replaceChildren()
     this.#thumbs = []
     this.#activeIndex = -1
   }

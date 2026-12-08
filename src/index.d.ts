@@ -13,6 +13,7 @@ export type {
   SlideType,
   AnimationObject,
   ToolbarButtonConfig,
+  ToolbarIcon,
   ToolbarItem,
   ExposeOptions,
   ExposeEventMap,
