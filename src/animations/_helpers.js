@@ -9,6 +9,7 @@
  * @returns {Promise<void>}
  */
 export function cssTransition(el, setup, go, duration, props = 'transform,opacity', signal) {
+  const view = el.ownerDocument?.defaultView ?? globalThis
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(createAbortError())
@@ -17,7 +18,7 @@ export function cssTransition(el, setup, go, duration, props = 'transform,opacit
 
     let timer = null
     const cleanup = () => {
-      if (timer !== null) clearTimeout(timer)
+      if (timer !== null) view.clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
       el.style.transition = ''
     }
@@ -36,8 +37,9 @@ export function cssTransition(el, setup, go, duration, props = 'transform,opacit
       reject(error)
       return
     }
+    if (signal?.aborted) { onAbort(); return }
     signal?.addEventListener('abort', onAbort, { once: true })
-    timer = setTimeout(() => {
+    timer = view.setTimeout(() => {
       cleanup()
       resolve()
     }, duration)
@@ -50,7 +52,7 @@ export function cssTransition(el, setup, go, duration, props = 'transform,opacit
  * @param {AbortSignal} [signal]
  * @returns {Promise<void>}
  */
-export function animationFrame(callback, signal) {
+export function animationFrame(callback, signal, view = globalThis) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(createAbortError())
@@ -60,13 +62,13 @@ export function animationFrame(callback, signal) {
     let frame = 0
     const cleanup = () => signal?.removeEventListener('abort', onAbort)
     const onAbort = () => {
-      cancelAnimationFrame(frame)
+      view.cancelAnimationFrame(frame)
       cleanup()
       reject(createAbortError())
     }
 
     signal?.addEventListener('abort', onAbort, { once: true })
-    frame = requestAnimationFrame(() => {
+    frame = view.requestAnimationFrame(() => {
       try {
         callback()
         resolve()
@@ -85,7 +87,7 @@ export function animationFrame(callback, signal) {
  * @param {AbortSignal} [signal]
  * @returns {Promise<void>}
  */
-export function animationDelay(duration, signal) {
+export function animationDelay(duration, signal, view = globalThis) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(createAbortError())
@@ -94,7 +96,7 @@ export function animationDelay(duration, signal) {
 
     let timer = null
     const cleanup = () => {
-      if (timer !== null) clearTimeout(timer)
+      if (timer !== null) view.clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
     }
     const onAbort = () => {
@@ -103,7 +105,7 @@ export function animationDelay(duration, signal) {
     }
 
     signal?.addEventListener('abort', onAbort, { once: true })
-    timer = setTimeout(() => {
+    timer = view.setTimeout(() => {
       cleanup()
       resolve()
     }, duration)
@@ -128,6 +130,7 @@ export function createAbortError() {
 export function scatterTiles(img, container, cols, rows) {
   const cr = container.getBoundingClientRect()
   const ir = img.getBoundingClientRect()
+  const document = container.ownerDocument ?? globalThis.document
   const grid = document.createElement('div')
   grid.style.cssText = 'position:absolute;inset:0;z-index:5;pointer-events:none'
   const tw = ir.width / cols, th = ir.height / rows

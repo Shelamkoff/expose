@@ -56,3 +56,26 @@ test('media URL policy allows expected sources and blocks active schemes', () =>
   assert.equal(safeMediaUrl('blob:https://example.test/id', 'image'), 'blob:https://example.test/id')
   assert.equal(safeMediaUrl('javascript:alert(1)', 'iframe'), null)
 })
+
+test('scroll lock accounting is independent for each document', () => {
+  const makeDocument = (existing = []) => {
+    const classes = new Set(existing)
+    return { classes, documentElement: { classList: {
+      add: value => classes.add(value),
+      remove: value => classes.delete(value),
+      contains: value => classes.has(value),
+    } } }
+  }
+  const first = makeDocument()
+  const second = makeDocument(['expose-noscroll'])
+  lockBodyScroll(first)
+  lockBodyScroll(first)
+  lockBodyScroll(second)
+  unlockBodyScroll(first)
+  assert.equal(first.classes.has('expose-noscroll'), true)
+  unlockBodyScroll(first)
+  assert.equal(first.classes.has('expose-noscroll'), false)
+  assert.equal(second.classes.has('expose-noscroll'), true)
+  unlockBodyScroll(second)
+  assert.equal(second.classes.has('expose-noscroll'), true)
+})

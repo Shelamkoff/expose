@@ -6,6 +6,21 @@ import { isToolbarIcon, setToolbarIcon, svgIcon } from './toolbarIcons.js'
 import { lockBodyScroll, unlockBodyScroll, resolveType } from './utils.js'
 
 const ownedPluginInstances = new WeakSet()
+const modalStates = new WeakMap()
+
+function modalState(document) {
+  let state = modalStates.get(document)
+  if (!state) {
+    state = { instances: [], rootFocus: null }
+    modalStates.set(document, state)
+  }
+  return state
+}
+
+function isHtmlElement(element) {
+  const Constructor = element?.ownerDocument?.defaultView?.HTMLElement ?? globalThis.HTMLElement
+  return typeof Constructor === 'function' && element instanceof Constructor
+}
 
 function destroyPlugin(plugin, onError) {
   try {
@@ -109,10 +124,15 @@ function validateSlide(slide) {
  * Everything else (zoom, keyboard, touch, etc.) is a plugin.
  */
 export class Expose {
-  /** @type {Expose[]} */
-  static #openInstances = []
+  /** @type {Document | undefined} */
+  #ownerDocument
 
-  static #rootFocus = null
+  get #document() { return this.#ownerDocument ?? globalThis.document }
+
+  #newController() {
+    const Controller = this.#document?.defaultView?.AbortController ?? AbortController
+    return new Controller()
+  }
 
   /** @type {EventBus} */
   #events = new EventBus()
@@ -234,6 +254,11 @@ export class Expose {
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
       throw new TypeError('Expose: options must be an object')
     }
+    if (options.ownerDocument !== undefined && (!options.ownerDocument || options.ownerDocument.nodeType !== 9
+        || typeof options.ownerDocument.createElement !== 'function')) {
+      throw new TypeError('Expose: ownerDocument must be a Document')
+    }
+    this.#ownerDocument = options.ownerDocument ?? globalThis.document
     this.#slides = [...slides]
     for (const slide of this.#slides) validateSlide(slide)
     this.#options = validateOptions({
@@ -244,7 +269,7 @@ export class Expose {
       )),
       plugins: options.plugins ? [...options.plugins] : undefined,
     })
-    this.#renderer = new SlideRenderer()
+    this.#renderer = new SlideRenderer(this.#ownerDocument)
     this.#animationManager = new AnimationManager(this.#options.animationDuration)
 
     if (options.plugins) {
@@ -345,6 +370,7 @@ export class Expose {
     }
 
     const { plugins: _plugins, ...publicOptions } = this.#options
+    if (this.#ownerDocument) publicOptions.ownerDocument = this.#ownerDocument
     publicOptions.toolbar = Object.freeze((publicOptions.toolbar ?? []).map(item => (
       typeof item === 'object' && item !== null ? Object.freeze({ ...item }) : item
     )))
@@ -431,7 +457,7 @@ export class Expose {
         },
       }),
       // Utilities
-      resolveType,
+      resolveType: src => resolveType(src, this.#document),
     })
 
     return {
@@ -489,18 +515,22 @@ export class Expose {
     this.#assertAlive()
     if (this.#isOpen || this.#slides.length === 0) return
 
+    const document = this.#document
+    if (!document?.body) throw new Error('Expose requires a document with a body')
+    this.#ownerDocument = document
+    const state = modalState(document)
     const raw = index ?? this.#options.startIndex ?? 0
     if (!Number.isInteger(raw)) throw new TypeError('Expose: open index must be an integer')
     this.#currentIndex = Math.max(0, Math.min(raw, this.#slides.length - 1))
     this.#isOpen = true
     ++this.#lifecycleVersion
-    this.#previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    if (Expose.#openInstances.length === 0) Expose.#rootFocus = this.#previousFocus
+    this.#previousFocus = isHtmlElement(document.activeElement) ? document.activeElement : null
+    if (state.instances.length === 0) state.rootFocus = this.#previousFocus
 
-    Expose.#openInstances.push(this)
+    state.instances.push(this)
     try {
       this.#buildDOM()
-      lockBodyScroll()
+      lockBodyScroll(document)
       this.#bodyScrollLocked = true
 
     // Render current + preload neighbors
@@ -535,7 +565,7 @@ export class Expose {
     }
 
     this.#isAnimating = true
-    const animationController = new AbortController()
+    const animationController = this.#newController()
     this.#animationController = animationController
     try {
       await this.#animationManager.enter(openingOverlay, this.#getAnimationName(), animationController.signal)
@@ -587,7 +617,7 @@ export class Expose {
 
     this.#isAnimating = !interruptingAnimation
     if (!interruptingAnimation) {
-      const animationController = new AbortController()
+      const animationController = this.#newController()
       this.#animationController = animationController
       try {
         await this.#animationManager.exit(this.#overlay, this.#getAnimationName(), animationController.signal)
@@ -835,6 +865,8 @@ export class Expose {
     this.#toolbarButtons.clear()
     this.#slides = []
     this.#options = {}
+    this.#ownerDocument = undefined
+    this.#renderer = new SlideRenderer()
     this.#swipeBlocks.clear()
     this.#events.clear()
   }
@@ -850,7 +882,8 @@ export class Expose {
   /* ═══════════════ DOM ═══════════════ */
 
   #buildDOM() {
-    this.#domController = new AbortController()
+    const document = this.#document
+    this.#domController = this.#newController()
     const signal = this.#domController.signal
     // Overlay (root)
     this.#overlay = document.createElement('div')
@@ -878,7 +911,7 @@ export class Expose {
 
     // Keyboard
     this.#keyHandler = (e) => {
-      if (Expose.#openInstances.at(-1) !== this || e.isComposing || e.defaultPrevented) return
+      if (modalState(document).instances.at(-1) !== this || e.isComposing || e.defaultPrevented) return
       if (e.key === 'Escape') {
         e.preventDefault()
         void this.close()
@@ -918,7 +951,7 @@ export class Expose {
     this.#bindTouch()
 
     // Toolbar
-    this.#toolbar = new Toolbar(this.#options, { close: () => this.close() })
+    this.#toolbar = new Toolbar({ ...this.#options, ownerDocument: document }, { close: () => this.close() })
     for (const btn of this.#toolbarButtons.values()) {
       this.#toolbar.addButton(btn)
     }
@@ -930,6 +963,7 @@ export class Expose {
   }
 
   #teardownDOM() {
+    const document = this.#document
     // Keyboard
     if (this.#keyHandler) {
       document.removeEventListener('keydown', this.#keyHandler)
@@ -980,15 +1014,17 @@ export class Expose {
   /** @param {KeyboardEvent} event */
   #trapFocus(event) {
     if (!this.#overlay) return
+    const document = this.#document
     const focusable = [...this.#overlay.querySelectorAll(
       'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"])',
     )].filter(element => {
-      if (!(element instanceof HTMLElement) || element.getClientRects().length === 0) return false
+      if (!isHtmlElement(element) || element.getClientRects().length === 0) return false
       if (element.hasAttribute('tabindex') && element.tabIndex < 0) return false
       if (element.matches(':disabled') || element.closest('[inert]')) return false
       // offsetParent is null for *visible* position:fixed controls. Check
       // actual visibility rather than relying on that DOM property.
-      return getComputedStyle(element).visibility === 'visible'
+      const style = document.defaultView?.getComputedStyle(element) ?? globalThis.getComputedStyle(element)
+      return style.visibility === 'visible'
     })
     if (focusable.length === 0) {
       event.preventDefault()
@@ -1013,27 +1049,32 @@ export class Expose {
     if (this.#releasingResources) return
     this.#releasingResources = true
     try {
-      const wasTopmost = Expose.#openInstances.at(-1) === this
+      const document = this.#document
+      const state = modalState(document)
+      const wasTopmost = state.instances.at(-1) === this
       const previousFocus = this.#previousFocus
       this.#teardownDOM()
-      const index = Expose.#openInstances.lastIndexOf(this)
-      if (index !== -1) Expose.#openInstances.splice(index, 1)
+      const index = state.instances.lastIndexOf(this)
+      if (index !== -1) state.instances.splice(index, 1)
       if (this.#bodyScrollLocked) {
-        unlockBodyScroll()
+        unlockBodyScroll(document)
         this.#bodyScrollLocked = false
       }
 
       if (wasTopmost) {
-        const underneath = Expose.#openInstances.at(-1)
+        const underneath = state.instances.at(-1)
         if (underneath?.#overlay) {
           const target = previousFocus?.isConnected && underneath.#overlay.contains(previousFocus)
             ? previousFocus : underneath.#overlay
           target.focus({ preventScroll: true })
-        } else if (Expose.#rootFocus?.isConnected) {
-          Expose.#rootFocus.focus({ preventScroll: true })
+        } else if (state.rootFocus?.isConnected) {
+          state.rootFocus.focus({ preventScroll: true })
         }
       }
-      if (Expose.#openInstances.length === 0) Expose.#rootFocus = null
+      if (state.instances.length === 0) {
+        state.rootFocus = null
+        modalStates.delete(document)
+      }
     } finally {
       this.#releasingResources = false
     }
@@ -1092,6 +1133,7 @@ export class Expose {
       return
     }
 
+    const document = this.#document
     const transformEl = document.createElement('div')
     transformEl.className = 'expose__slide-transform'
     transformEl.appendChild(element)
@@ -1215,7 +1257,7 @@ export class Expose {
       this.#activateMedia(index)
 
       if (currentEntry && currentEntry !== nextEntry) {
-        const animationController = new AbortController()
+        const animationController = this.#newController()
         this.#animationController = animationController
         try {
           await this.#animationManager.transition(
@@ -1262,7 +1304,9 @@ export class Expose {
   }
 
   #getAnimationName() {
-    return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+    const view = this.#document?.defaultView
+    const match = view?.matchMedia?.bind(view) ?? globalThis.matchMedia
+    return typeof match === 'function' && match('(prefers-reduced-motion: reduce)').matches
       ? 'none' : this.#options.animation
   }
 
@@ -1287,7 +1331,7 @@ export class Expose {
    * @returns {HTMLButtonElement}
    */
   #createNavButton(dir, icon, onClick) {
-    const btn = document.createElement('button')
+    const btn = this.#document.createElement('button')
     btn.type = 'button'
     btn.className = `expose__nav expose__nav--${dir}`
     btn.setAttribute('aria-label', dir === 'prev' ? 'Previous slide' : 'Next slide')

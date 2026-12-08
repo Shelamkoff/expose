@@ -61,7 +61,7 @@ export class Toolbar {
    */
   constructor(options, callbacks) {
     this.#options = options
-    this.#el = document.createElement('div')
+    this.#el = (options.ownerDocument ?? globalThis.document).createElement('div')
     this.#el.className = 'expose__toolbar'
 
     // Build initial toolbar items from options
@@ -96,7 +96,7 @@ export class Toolbar {
     }
     if (this.#buttons.has(config.name)) throw new Error(`Toolbar button "${config.name}" already exists`)
 
-    const btn = document.createElement('button')
+    const btn = (this.#el.ownerDocument ?? globalThis.document).createElement('button')
     btn.type = 'button'
     btn.className = 'expose__toolbar-btn'
     if (config.className) btn.className += ' ' + config.className
@@ -114,7 +114,7 @@ export class Toolbar {
       if (config.active) btn.classList.add('expose__toolbar-btn--active')
     }
 
-    const controller = new AbortController()
+    const controller = new (this.#el.ownerDocument?.defaultView?.AbortController ?? AbortController)()
     this.#buttonControllers.set(config.name, controller)
     btn.addEventListener('click', (e) => {
       e.stopPropagation()
@@ -196,14 +196,14 @@ export class Toolbar {
     if (this.#lastIndex === -1) {
       this.#counterEl.replaceChildren()
 
-      this.#counterPrefix = document.createElement('span')
+      this.#counterPrefix = (this.#el.ownerDocument ?? globalThis.document).createElement('span')
       this.#counterPrefix.textContent = prefix
 
-      this.#counterNum = document.createElement('span')
+      this.#counterNum = (this.#el.ownerDocument ?? globalThis.document).createElement('span')
       this.#counterNum.className = 'expose__counter-num'
       this.#counterNum.textContent = String(num)
 
-      this.#counterSuffix = document.createElement('span')
+      this.#counterSuffix = (this.#el.ownerDocument ?? globalThis.document).createElement('span')
       this.#counterSuffix.textContent = suffix
 
       this.#counterEl.appendChild(this.#counterPrefix)
@@ -240,8 +240,8 @@ export class Toolbar {
     el.style.transform = 'translateY(-100%)'
     el.style.opacity = '0'
 
-    if (this.#counterTimer) clearTimeout(this.#counterTimer)
-    this.#counterTimer = setTimeout(() => {
+    if (this.#counterTimer) (this.#el.ownerDocument?.defaultView ?? globalThis).clearTimeout(this.#counterTimer)
+    this.#counterTimer = (this.#el.ownerDocument?.defaultView ?? globalThis).setTimeout(() => {
       this.#counterTimer = null
       if (this.#counterAnimId !== animId || !this.#counterNum) return
 
@@ -299,7 +299,7 @@ export class Toolbar {
     this.#buttonControllers.clear()
     this.#closeController?.abort()
     this.#closeController = null
-    if (this.#counterTimer) clearTimeout(this.#counterTimer)
+    if (this.#counterTimer) (this.#el.ownerDocument?.defaultView ?? globalThis).clearTimeout(this.#counterTimer)
     this.#counterTimer = null
     this.#buttons.clear()
     this.#toggleStates.clear()
@@ -317,7 +317,7 @@ export class Toolbar {
   }
 
   #buildCounter() {
-    const el = document.createElement('span')
+    const el = (this.#el.ownerDocument ?? globalThis.document).createElement('span')
     el.className = 'expose__counter'
     el.setAttribute('aria-live', 'polite')
     el.setAttribute('aria-atomic', 'true')
@@ -328,13 +328,13 @@ export class Toolbar {
   /** @param {() => void} onClose */
   #buildCloseButton(onClose) {
     if (this.#closeController) return
-    const btn = document.createElement('button')
+    const btn = (this.#el.ownerDocument ?? globalThis.document).createElement('button')
     btn.type = 'button'
     btn.className = 'expose__toolbar-btn'
     btn.title = 'Close'
     btn.setAttribute('aria-label', 'Close')
     setToolbarIcon(btn, svgIcon([['path', { d: 'M18 6L6 18M6 6l12 12' }]]))
-    this.#closeController = new AbortController()
+    this.#closeController = new (this.#el.ownerDocument?.defaultView?.AbortController ?? AbortController)()
     btn.addEventListener('click', (e) => {
       e.stopPropagation()
       onClose()

@@ -114,6 +114,83 @@ try {
     console.log('Built-in controls under strict Trusted Types CSP passed')
   } finally { await strict.close() }
 
+  const realms = await browser.newPage()
+  const realmErrors = []
+  realms.on('pageerror', error => realmErrors.push(error.message))
+  try {
+    const fixtureUrl = `http://${host}:${port}/__expose_realms__`
+    await realms.route(fixtureUrl, route => route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><html><head>
+        <script type="importmap">{"imports":{"@shelamkoff/event-bus":"/node_modules/@shelamkoff/event-bus/dist/index.js"}}</script>
+        </head><body></body></html>`,
+    }))
+    await realms.goto(fixtureUrl)
+    const result = await realms.evaluate(async () => {
+      const { Expose, createAutoplay, createCaptions, createDownload, createFullscreen,
+        createThumbnails, createTransform, createZoom } = await import('/src/index.js')
+      const a = document.createElement('iframe'), b = document.createElement('iframe')
+      document.body.append(a, b)
+      const docs = [a.contentDocument, b.contentDocument]
+      const openers = docs.map(doc => {
+        const button = doc.createElement('button')
+        button.textContent = 'Open'
+        doc.body.append(button)
+        return button
+      })
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 64
+      const src = canvas.toDataURL()
+      const gallery = docs.map(ownerDocument => new Expose([
+        { src, caption: 'First' },
+        { src: owner => { const el = owner.createElement('article'); el.textContent = 'Custom'; return el }, caption: 'Second' },
+      ], {
+        ownerDocument, loop: false, toolbar: ['counter'], animation: 'none',
+        plugins: [createAutoplay({ interval: 10000 }), createCaptions(), createDownload(),
+          createFullscreen(), createThumbnails(), createTransform(), createZoom()],
+      }))
+      const fullscreenEvents = [0, 0]
+      gallery.forEach((g, index) => g.on('fullscreen:change', () => { fullscreenEvents[index]++ }))
+      try {
+        for (let i = 0; i < gallery.length; i++) {
+          openers[i].focus()
+          await gallery[i].open()
+        }
+        const overlays = docs.map(doc => doc.querySelector('.expose'))
+        const owners = overlays.every((overlay, i) => overlay && overlay.ownerDocument === docs[i]
+          && [...overlay.querySelectorAll('*')].every(node => node.ownerDocument === docs[i]
+            && node instanceof docs[i].defaultView.Element))
+        if (!owners || document.querySelector('.expose')) throw new Error('gallery leaked DOM outside the owning document')
+        docs[0].dispatchEvent(new docs[0].defaultView.Event('fullscreenchange'))
+        if (fullscreenEvents[0] !== 1 || fullscreenEvents[1] !== 0) throw new Error('fullscreen subscriptions crossed document boundaries')
+        if (!docs.every(doc => doc.documentElement.classList.contains('expose-noscroll'))) throw new Error('missing document-owned scroll locks')
+        if (document.documentElement.classList.contains('expose-noscroll')) throw new Error('parent page was locked by iframe galleries')
+        docs[0].dispatchEvent(new docs[0].defaultView.KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true, bubbles: true }))
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+        await new Promise(resolve => setTimeout(resolve, 25))
+        if (gallery[0].getIndex() !== 1 || gallery[1].getIndex() !== 0) throw new Error('keyboard navigation crossed document boundaries')
+        const custom = overlays[0].querySelector('article')
+        if (custom?.textContent !== 'Custom' || custom.ownerDocument !== docs[0]) throw new Error('custom renderer used wrong document')
+        await gallery[0].close()
+        if (docs[0].documentElement.classList.contains('expose-noscroll') || !gallery[1].isOpen()
+          || !docs[1].documentElement.classList.contains('expose-noscroll')) throw new Error('closing an iframe gallery released another document')
+        if (docs[0].activeElement !== openers[0]) throw new Error('focus did not return to first frame')
+        gallery[0].destroy()
+        docs[0].dispatchEvent(new docs[0].defaultView.Event('fullscreenchange'))
+        if (fullscreenEvents[0] !== 1) throw new Error('destroy retained a document fullscreen subscription')
+        await gallery[1].close()
+        if (docs[1].activeElement !== openers[1] || docs[1].documentElement.classList.contains('expose-noscroll')) {
+          throw new Error('second frame did not restore its own focus and scroll state')
+        }
+        return true
+      } finally { gallery.forEach(g => g.destroy()); a.remove(); b.remove() }
+    })
+    if (!result || realmErrors.length) throw new Error(realmErrors.join('; ') || 'iframe ownership failed')
+    console.log('Independent same-origin iframe gallery ownership passed')
+  } finally { await realms.close() }
+
   // Exercise the exact root document shipped to GitHub Pages, not merely the
   // gallery unit-test fixture. The dev server's root must resolve index.html.
   const demo = await browser.newPage()

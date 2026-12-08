@@ -23,7 +23,7 @@ export interface IFrameSource {
   sandbox?: string
 }
 
-export type RenderFunction = () => HTMLElement | { element: HTMLElement; destroy?: () => void }
+export type RenderFunction = (ownerDocument: Document) => HTMLElement | { element: HTMLElement; destroy?: () => void }
 
 export type SourceObject = ImageSource | VideoSource | IFrameSource
 
@@ -129,6 +129,8 @@ export interface ExposePlugin {
 /* ── Options ── */
 
 export interface ExposeOptions {
+  /** Own all modal DOM and browser resources in this document. */
+  ownerDocument?: Document
   loop?: boolean
   /** Show the previous and next arrow buttons. Keyboard and swipe navigation remain available. */
   navigation?: boolean

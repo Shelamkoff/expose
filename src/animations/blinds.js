@@ -5,6 +5,7 @@ AnimationManager.register('blinds', {
   enter: fadeEnter,
   exit: fadeExit,
   async transition(current, next, direction, duration, signal) {
+    const view = current.ownerDocument?.defaultView ?? globalThis
     const STRIPS = 8
     const img = current.querySelector('img')
 
@@ -29,8 +30,8 @@ AnimationManager.register('blinds', {
           el.style.transform = `rotateY(${direction * 90}deg)`
           el.style.opacity = '0'
         })
-      }, signal)
-      await animationDelay(duration, signal)
+      }, signal, view)
+      await animationDelay(duration, signal, view)
       current.style.display = 'none'
     } finally {
       grid.remove()

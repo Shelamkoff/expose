@@ -5,6 +5,7 @@ AnimationManager.register('puzzle', {
   enter: fadeEnter,
   exit: fadeExit,
   async transition(current, next, direction, duration, signal) {
+    const view = current.ownerDocument?.defaultView ?? globalThis
     const COLS = 6, ROWS = 4
     const dur = Math.max(duration * 2, 700)
     const half = dur / 2
@@ -27,8 +28,8 @@ AnimationManager.register('puzzle', {
           el.style.transform = 'scale(0.3) rotate(15deg)'
           el.style.opacity = '0'
         })
-      }, signal)
-      await animationDelay(half, signal)
+      }, signal, view)
+      await animationDelay(half, signal, view)
       grid.remove()
       img.style.visibility = ''
       current.style.display = 'none'
@@ -53,8 +54,8 @@ AnimationManager.register('puzzle', {
           el.style.transform = 'none'
           el.style.opacity = '1'
         })
-      }, signal)
-      await animationDelay(half, signal)
+      }, signal, view)
+      await animationDelay(half, signal, view)
     } finally {
       grid.remove()
       img.style.visibility = ''

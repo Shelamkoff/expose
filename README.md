@@ -220,6 +220,10 @@ Rendered slides are windowed to at most `2 * preload + 1` entries (or the total 
 | `autoplay:start` / `autoplay:stop` | no payload |
 | `destroy` | no payload |
 
+## Document ownership
+
+Use `new Expose(slides, { ownerDocument: iframe.contentDocument })` to mount the gallery inside a same-origin iframe. Modal stacking, keyboard input, scroll locking, focus restoration, and built-in plugin DOM belong to that document. Load the stylesheet in that document as well. A custom slide renderer receives the owning document as its first argument.
+
 ## Toolbar buttons
 
 ```js

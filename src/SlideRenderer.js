@@ -5,13 +5,18 @@ import { resolveType, extractUrl, safeImageSrcset, safeMediaUrl } from './utils.
  * Handles image/video/iframe/render sources.
  */
 export class SlideRenderer {
+  /** @param {Document} [ownerDocument] */
+  constructor(ownerDocument) { this.ownerDocument = ownerDocument }
+
+  get document() { return this.ownerDocument ?? globalThis.document }
+
   /**
    * Create the slide content element.
    * @param {import('./types').SlideData} slide
    * @returns {{ element: HTMLElement, cleanup?: () => void }}
    */
   render(slide) {
-    const type = resolveType(slide.src)
+    const type = resolveType(slide.src, this.document)
 
     switch (type) {
       case 'image': return this.#renderImage(slide)
@@ -29,15 +34,15 @@ export class SlideRenderer {
    * @returns {string | null}
    */
   getThumbUrl(slide) {
-    if (slide.thumb) return safeMediaUrl(slide.thumb, 'image')
+    if (slide.thumb) return safeMediaUrl(slide.thumb, 'image', this.document)
 
-    const type = resolveType(slide.src)
+    const type = resolveType(slide.src, this.document)
     const url = extractUrl(slide.src)
 
-    if (type === 'image' && url) return safeMediaUrl(url, 'image')
+    if (type === 'image' && url) return safeMediaUrl(url, 'image', this.document)
     if (type === 'video') {
       const src = slide.src
-      if (typeof src === 'object' && src !== null && src.poster) return safeMediaUrl(src.poster, 'image')
+      if (typeof src === 'object' && src !== null && src.poster) return safeMediaUrl(src.poster, 'image', this.document)
     }
 
     return null
@@ -50,21 +55,21 @@ export class SlideRenderer {
    */
   getDownloadUrl(slide) {
     if (!slide.download) return null
-    if (typeof slide.download === 'string') return safeMediaUrl(slide.download, 'download')
-    return safeMediaUrl(extractUrl(slide.src), 'download')
+    if (typeof slide.download === 'string') return safeMediaUrl(slide.download, 'download', this.document)
+    return safeMediaUrl(extractUrl(slide.src), 'download', this.document)
   }
 
   /**
    * @param {import('./types').SlideData} slide
    */
   #renderImage(slide) {
-    const url = safeMediaUrl(extractUrl(slide.src), 'image')
-    const el = document.createElement('div')
+    const url = safeMediaUrl(extractUrl(slide.src), 'image', this.document)
+    const el = this.document.createElement('div')
     el.className = 'expose__slide-content expose__slide-content--image'
 
     if (!url) return { element: el }
 
-    const img = document.createElement('img')
+    const img = this.document.createElement('img')
     img.className = 'expose__image'
     img.src = url
     img.alt = slide.alt || ''
@@ -85,13 +90,13 @@ export class SlideRenderer {
    */
   #renderVideo(slide) {
     const src = slide.src
-    const url = safeMediaUrl(extractUrl(src), 'video')
-    const el = document.createElement('div')
+    const url = safeMediaUrl(extractUrl(src), 'video', this.document)
+    const el = this.document.createElement('div')
     el.className = 'expose__slide-content expose__slide-content--video'
 
     if (!url) return { element: el }
 
-    const video = document.createElement('video')
+    const video = this.document.createElement('video')
     video.className = 'expose__video'
     video.src = url
     video.controls = true
@@ -102,7 +107,7 @@ export class SlideRenderer {
       if (src.autoplay) video.dataset.exposeAutoplay = 'true'
       if (src.muted) video.muted = true
       if (src.loop) video.loop = true
-      const poster = safeMediaUrl(src.poster, 'image')
+      const poster = safeMediaUrl(src.poster, 'image', this.document)
       if (poster) video.poster = poster
     }
 
@@ -122,13 +127,13 @@ export class SlideRenderer {
    */
   #renderIframe(slide) {
     const src = slide.src
-    const url = safeMediaUrl(extractUrl(src), 'iframe')
-    const el = document.createElement('div')
+    const url = safeMediaUrl(extractUrl(src), 'iframe', this.document)
+    const el = this.document.createElement('div')
     el.className = 'expose__slide-content expose__slide-content--iframe'
 
     if (!url) return { element: el }
 
-    const iframe = document.createElement('iframe')
+    const iframe = this.document.createElement('iframe')
     iframe.className = 'expose__iframe'
     // Never load preloaded embeds until their slide becomes active.
     iframe.dataset.exposeSrc = url
@@ -155,12 +160,12 @@ export class SlideRenderer {
    * @param {import('./types').SlideData} slide
    */
   #renderCustom(slide) {
-    const el = document.createElement('div')
+    const el = this.document.createElement('div')
     el.className = 'expose__slide-content expose__slide-content--custom'
 
     let cleanup
     try {
-      const result = slide.src()
+      const result = slide.src(this.document)
       if (result && typeof result.then === 'function') {
         // The renderer contract is synchronous. Observe rejections from a
         // returned Promise rather than leaking unhandledRejection events.
@@ -169,9 +174,13 @@ export class SlideRenderer {
       }
 
       let child
-      if (result instanceof HTMLElement) {
+      const isElement = value => {
+        const Constructor = value?.ownerDocument?.defaultView?.HTMLElement ?? globalThis.HTMLElement
+        return typeof Constructor === 'function' && value instanceof Constructor
+      }
+      if (isElement(result)) {
         child = result
-      } else if (result?.element instanceof HTMLElement) {
+      } else if (isElement(result?.element)) {
         child = result.element
         cleanup = typeof result.destroy === 'function' ? () => result.destroy() : undefined
       } else {

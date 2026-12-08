@@ -18,7 +18,7 @@ const fullscreen: Promise<void> = createFullscreen().toggle()
 const rotation: void = createTransform().rotateCW()
 const scale: number = createZoom().getScale()
 
-const gallery = new Expose([{ src: '/photo.jpg' }], { preload: 1, animation: 'none' })
+const gallery = new Expose([{ src: '/photo.jpg' }, { src: doc => doc.createElement('article') }], { preload: 1, animation: 'none', ownerDocument: document })
 gallery.on('slide:change', ({ index, slide }) => {
   const next: number = index
   const source = slide.src

@@ -9,25 +9,26 @@ export function clamp(value, min, max) {
   return Math.min(Math.max(value, min), max)
 }
 
-let bodyScrollLockCount = 0
-let bodyScrollClassWasPresent = false
+const scrollLocks = new WeakMap()
 
-/** Lock body scrolling via overflow:hidden. Locks are reference-counted. */
-export function lockBodyScroll() {
-  if (bodyScrollLockCount === 0) {
-    bodyScrollClassWasPresent = document.documentElement.classList.contains('expose-noscroll')
+/** Lock scrolling in this document; preserve a class owned by its host. */
+export function lockBodyScroll(document = globalThis.document) {
+  let state = scrollLocks.get(document)
+  if (!state) {
+    state = { count: 0, wasPresent: document.documentElement.classList.contains('expose-noscroll') }
+    scrollLocks.set(document, state)
   }
-  bodyScrollLockCount += 1
+  state.count++
   document.documentElement.classList.add('expose-noscroll')
 }
 
-/** Release one body scroll lock. */
-export function unlockBodyScroll() {
-  if (bodyScrollLockCount === 0) return
-  bodyScrollLockCount = Math.max(0, bodyScrollLockCount - 1)
-  if (bodyScrollLockCount === 0) {
-    if (!bodyScrollClassWasPresent) document.documentElement.classList.remove('expose-noscroll')
-    bodyScrollClassWasPresent = false
+/** Release one scroll lock in this document. */
+export function unlockBodyScroll(document = globalThis.document) {
+  const state = scrollLocks.get(document)
+  if (!state) return
+  if (--state.count === 0) {
+    scrollLocks.delete(document)
+    if (!state.wasPresent) document.documentElement.classList.remove('expose-noscroll')
   }
 }
 
@@ -38,9 +39,9 @@ export function unlockBodyScroll() {
  * @param {string} url
  * @returns {'image' | 'video' | 'iframe'}
  */
-export function detectType(url) {
+export function detectType(url, document = globalThis.document) {
   try {
-    const parsed = new URL(url, location.href)
+    const parsed = new URL(url, document?.baseURI ?? globalThis.location?.href ?? 'https://localhost/')
     const pathname = parsed.pathname.toLowerCase()
     const host = parsed.hostname.toLowerCase()
 
@@ -75,14 +76,12 @@ export function extractUrl(src) {
  * @param {'image' | 'video' | 'iframe' | 'download'} kind
  * @returns {string | null}
  */
-export function safeMediaUrl(value, kind) {
+export function safeMediaUrl(value, kind, document = globalThis.document) {
   if (typeof value !== 'string' || value.trim() === '') return null
   const url = value.trim()
 
   try {
-    const base = typeof document !== 'undefined'
-      ? document.baseURI
-      : (typeof location !== 'undefined' ? location.href : 'https://localhost/')
+    const base = document?.baseURI ?? globalThis.location?.href ?? 'https://localhost/'
     const protocol = new URL(url, base).protocol.toLowerCase()
     if (protocol === 'http:' || protocol === 'https:') return url
     // Blob documents are active content. Keep them available for media and
@@ -112,11 +111,11 @@ export function safeImageSrcset(value) {
  * @param {import('./types').SlideSource} src
  * @returns {'image' | 'video' | 'iframe' | 'render'}
  */
-export function resolveType(src) {
+export function resolveType(src, document = globalThis.document) {
   if (typeof src === 'function') return 'render'
   if (typeof src === 'object' && src !== null) {
     if (src.type) return src.type
-    return detectType(src.url)
+    return detectType(src.url, document)
   }
-  return detectType(src)
+  return detectType(src, document)
 }

@@ -18,6 +18,7 @@ export function createAutoplay(options = {}) {
   let unsubs = []
   /** @type {ReturnType<typeof setTimeout> | null} */
   let timer = null
+  let timerHost = globalThis
   let active = false
   /** @type {HTMLElement | null} */
   let bar = null
@@ -81,8 +82,8 @@ export function createAutoplay(options = {}) {
       return false
     }
     active = false
-    if (timer) {
-      clearTimeout(timer)
+    if (timer !== null) {
+      timerHost.clearTimeout(timer)
       timer = null
     }
     ctx?.toolbar.setToggleState('autoplay', false)
@@ -98,9 +99,10 @@ export function createAutoplay(options = {}) {
 
   /** @param {import('../types').PluginContext} context */
   function schedule(context) {
-    if (timer) clearTimeout(timer)
+    if (timer !== null) timerHost.clearTimeout(timer)
     if (!active) return
-    timer = setTimeout(async () => {
+    timerHost = context.getOverlay?.()?.ownerDocument?.defaultView ?? context.options?.ownerDocument?.defaultView ?? globalThis
+    timer = timerHost.setTimeout(async () => {
       timer = null
       if (!active || !context.isOpen()) return
       if (isAtEnd(context)) {
@@ -138,7 +140,7 @@ export function createAutoplay(options = {}) {
           const overlay = context.getOverlay()
           if (!overlay) return
 
-          bar = document.createElement('div')
+          bar = (overlay.ownerDocument ?? globalThis.document).createElement('div')
           bar.className = 'expose__autoplay-bar'
           bar.style.display = 'none'
           overlay.appendChild(bar)

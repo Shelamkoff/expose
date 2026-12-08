@@ -34,7 +34,7 @@ export class Thumbnails {
 
   /**
    * @param {{ goTo(index: number): void }} callbacks
-   * @param {{ thumbnailWidth?: number, thumbnailHeight?: number }} options
+   * @param {{ thumbnailWidth?: number, thumbnailHeight?: number, ownerDocument?: Document }} options
    */
   constructor(callbacks, options) {
     this.#callbacks = callbacks
@@ -44,7 +44,8 @@ export class Thumbnails {
       || !Number.isFinite(this.#height) || this.#height <= 0) {
       throw new RangeError('Thumbnail dimensions must be positive finite numbers')
     }
-    this.#renderer = new SlideRenderer()
+    const document = options.ownerDocument ?? globalThis.document
+    this.#renderer = new SlideRenderer(document)
 
     this.#el = document.createElement('div')
     this.#el.className = 'expose__thumbnails'
@@ -64,7 +65,7 @@ export class Thumbnails {
   build(slides) {
     if (!Array.isArray(slides)) throw new TypeError('Thumbnails: slides must be an array')
     this.#listenerController?.abort()
-    this.#listenerController = new AbortController()
+    this.#listenerController = new (this.#el.ownerDocument?.defaultView?.AbortController ?? AbortController)()
     this.#track.replaceChildren()
     this.#thumbs = []
     this.#activeIndex = -1
@@ -107,7 +108,7 @@ export class Thumbnails {
    * @returns {HTMLElement}
    */
   #createThumb(slide, index) {
-    const el = document.createElement('button')
+    const el = this.#el.ownerDocument.createElement('button')
     el.type = 'button'
     el.className = 'expose__thumb'
     el.setAttribute('aria-label', `Go to slide ${index + 1}`)
@@ -147,6 +148,7 @@ export class Thumbnails {
     const trackCenter = trackRect.left + trackRect.width / 2
     const offset = thumbCenter - trackCenter
 
-    this.#el.scrollBy({ left: offset, behavior: 'smooth' })
+    const reduced = this.#el.ownerDocument.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    this.#el.scrollBy({ left: offset, behavior: reduced ? 'instant' : 'smooth' })
   }
 }

@@ -32,7 +32,7 @@ export function createCaptions() {
           const overlay = context.getOverlay()
           if (!overlay) return
 
-          captionEl = document.createElement('div')
+          captionEl = (overlay.ownerDocument ?? globalThis.document).createElement('div')
           captionEl.className = 'expose__caption'
           overlay.appendChild(captionEl)
           update()

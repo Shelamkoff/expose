@@ -7,6 +7,7 @@ export interface ThumbnailsCallbacks {
 export interface ThumbnailsOptions {
   thumbnailWidth?: number
   thumbnailHeight?: number
+  ownerDocument?: Document
 }
 
 export class Thumbnails {

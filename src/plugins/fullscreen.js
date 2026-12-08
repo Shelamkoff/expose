@@ -15,6 +15,7 @@ export function createFullscreen() {
     if (!ctx) return
     const overlay = ctx.getOverlay()
     if (!overlay) return
+    const document = overlay.ownerDocument ?? globalThis.document
 
     try {
       if (document.fullscreenElement === overlay) {
@@ -33,6 +34,7 @@ export function createFullscreen() {
 
     install(context) {
       ctx = context
+      const document = context.options?.ownerDocument ?? globalThis.document
 
       context.toolbar.add({
         name: 'fullscreen',
@@ -46,7 +48,7 @@ export function createFullscreen() {
 
         context.on('close', () => {
           const overlay = context.getOverlay()
-          if (document.fullscreenElement === overlay) {
+          if (overlay && document?.fullscreenElement === overlay) {
             document.exitFullscreen().catch(() => {})
           }
         }),
@@ -54,10 +56,10 @@ export function createFullscreen() {
 
       const onFullscreenChange = () => {
         const overlay = context.getOverlay()
-        context.emit('fullscreen:change', { active: document.fullscreenElement === overlay })
+        context.emit('fullscreen:change', { active: Boolean(overlay && document?.fullscreenElement === overlay) })
       }
-      document.addEventListener('fullscreenchange', onFullscreenChange)
-      unsubs.push(() => document.removeEventListener('fullscreenchange', onFullscreenChange))
+      document?.addEventListener('fullscreenchange', onFullscreenChange)
+      unsubs.push(() => document?.removeEventListener('fullscreenchange', onFullscreenChange))
     },
 
     destroy() {

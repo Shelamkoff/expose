@@ -5,6 +5,13 @@ AnimationManager.register('glitch', {
   enter: fadeEnter,
   exit: fadeExit,
   transition(current, next, direction, duration, signal) {
+    const view = current.ownerDocument?.defaultView ?? globalThis
+    if (duration === 0) {
+      current.style.display = 'none'
+      next.style.display = ''
+      next.style.opacity = ''
+      return
+    }
     const STEPS = 8
     const step = duration / STEPS
     next.style.display = ''
@@ -28,7 +35,7 @@ AnimationManager.register('glitch', {
         next.style.transform = ''
       }
       const onAbort = () => {
-        cancelAnimationFrame(frame)
+        view.cancelAnimationFrame(frame)
         cleanup()
         current.style.display = ''
         next.style.display = 'none'
@@ -65,11 +72,11 @@ AnimationManager.register('glitch', {
           cleanup()
           resolve()
         } else {
-          frame = requestAnimationFrame(tick)
+          frame = view.requestAnimationFrame(tick)
         }
       }
 
-      frame = requestAnimationFrame(tick)
+      frame = view.requestAnimationFrame(tick)
     })
   },
 })

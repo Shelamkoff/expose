@@ -35,7 +35,7 @@ export function createThumbnails(options = {}) {
 
           thumbnails = new Thumbnails(
             { goTo: (index) => context.goTo(index) },
-            { thumbnailWidth: width, thumbnailHeight: height },
+            { thumbnailWidth: width, thumbnailHeight: height, ownerDocument: overlay.ownerDocument },
           )
           thumbnails.build(context.getSlides())
           thumbnails.setActive(context.getIndex())

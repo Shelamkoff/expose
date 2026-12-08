@@ -18,8 +18,6 @@ const MIME_EXT = {
   'video/ogg': '.ogv',
 }
 
-const renderer = new SlideRenderer()
-
 /**
  * Download plugin - download current slide via fetch -> blob.
  * @returns {import('../types').ExposePlugin}
@@ -42,20 +40,23 @@ export function createDownload() {
     const slide = ctx.getSlide()
     if (!slide) return
 
-    const url = renderer.getDownloadUrl(slide) || safeMediaUrl(extractUrl(slide.src), 'download')
+    const document = ctx.getOverlay?.()?.ownerDocument ?? ctx.options?.ownerDocument ?? globalThis.document
+    const view = document?.defaultView ?? globalThis
+    const renderer = new SlideRenderer(document)
+    const url = renderer.getDownloadUrl(slide) || safeMediaUrl(extractUrl(slide.src), 'download', document)
     if (!url) return
 
     request?.abort()
-    request = new AbortController()
+    request = new (view.AbortController ?? AbortController)()
     const signal = request.signal
     /** @type {string | undefined} */
     let blobUrl
     try {
-      const response = await fetch(url, { signal })
+      const response = await view.fetch(url, { signal })
       if (!response.ok) throw new Error(`Download failed with HTTP ${response.status}`)
       const blob = await response.blob()
       if (signal.aborted || !ctx) return
-      blobUrl = URL.createObjectURL(blob)
+      blobUrl = view.URL.createObjectURL(blob)
 
       const a = document.createElement('a')
       a.href = blobUrl
@@ -65,9 +66,9 @@ export function createDownload() {
       a.click()
       a.remove()
     } catch (error) {
-      if (!signal.aborted && ctx) window.open(url, '_blank', 'noopener')
+      if (!signal.aborted && ctx) view.open?.(url, '_blank', 'noopener')
     } finally {
-      if (blobUrl) URL.revokeObjectURL(blobUrl)
+      if (blobUrl) view.URL.revokeObjectURL(blobUrl)
       if (request?.signal === signal) request = null
     }
   }
