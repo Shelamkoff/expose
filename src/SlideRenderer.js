@@ -175,8 +175,18 @@ export class SlideRenderer {
 
       let child
       const isElement = value => {
-        const Constructor = value?.ownerDocument?.defaultView?.HTMLElement ?? globalThis.HTMLElement
-        return typeof Constructor === 'function' && value instanceof Constructor
+        const view = value?.ownerDocument?.defaultView
+        const Constructor = view?.HTMLElement ?? globalThis.HTMLElement
+        if (typeof Constructor === 'function' && value instanceof Constructor) return true
+
+        // Adoption changes the owning document but preserves the element's prototype.
+        const prototype = (view?.Element ?? globalThis.Element)?.prototype
+        const readNamespace = prototype && Object.getOwnPropertyDescriptor(prototype, 'namespaceURI')?.get
+        try {
+          return readNamespace?.call(value) === 'http://www.w3.org/1999/xhtml'
+        } catch {
+          return false
+        }
       }
       if (isElement(result)) {
         child = result

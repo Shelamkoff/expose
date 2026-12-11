@@ -60,6 +60,26 @@ async function exerciseBuiltInAnimations() {
 async function run() {
   const baselineListeners = activeDocumentListeners()
 
+  const frame = document.createElement('iframe')
+  document.body.appendChild(frame)
+  const adopted = document.createElement('article')
+  adopted.textContent = 'Adopted slide'
+  frame.contentDocument.adoptNode(adopted)
+  let adoptedCleanups = 0
+  const adoptedGallery = new Expose([{
+    src: () => ({ element: adopted, destroy: () => { adoptedCleanups++ } }),
+  }], { animation: 'none' })
+  try {
+    await adoptedGallery.open()
+    const content = document.querySelector('.expose__slide-content--custom')
+    assert(content?.firstElementChild === adopted && content.textContent === 'Adopted slide',
+      'Expose did not mount the adopted slide element')
+  } finally {
+    adoptedGallery.destroy()
+    frame.remove()
+  }
+  assert(adoptedCleanups === 1, 'Expose did not clean up the adopted slide once')
+
   const zoomContainer = document.createElement('div')
   zoomContainer.style.width = '100px'
   zoomContainer.style.height = '100px'
@@ -403,7 +423,7 @@ async function run() {
   assert(activeDocumentListeners() === baselineListeners, 'Expose leaked document listeners')
   assert(!document.querySelector('.expose'), 'Expose leaked an overlay')
   assert(!document.documentElement.classList.contains('expose-noscroll'), 'Expose leaked the body scroll lock')
-  return { flows: 13, animations, listeners: activeDocumentListeners() }
+  return { flows: 14, animations, listeners: activeDocumentListeners() }
 }
 
 try {
