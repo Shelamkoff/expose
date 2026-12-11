@@ -1,6 +1,6 @@
 {
   "name": "@shelamkoff/expose",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Framework-agnostic fullscreen lightbox and media gallery with animations, zoom, thumbnails, video, iframes, and composable plugins",
   "type": "module",
   "sideEffects": [
@@ -33,7 +33,7 @@
     "check": "npm test && npm run typecheck && npm run test:package && npm run test:browser"
   },
   "dependencies": {
-    "@shelamkoff/event-bus": "^1.0.0"
+    "@shelamkoff/event-bus": "^2.0.0"
   },
   "keywords": [
     "javascript",
