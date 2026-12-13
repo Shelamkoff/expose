@@ -315,3 +315,23 @@ test('plugin installation that destroys the owner is rolled back atomically', ()
     assert.doesNotThrow(() => replacement.use(plugin), 'failed installation leaked global plugin ownership')
   } finally { replacement.destroy() }
 })
+
+test('plugin cleanup continues if the application error reporter throws', t => {
+  const gallery = new Expose([])
+  const successor = new Expose([])
+  let detached = false
+  const reusable = { name: 'reusable', install() {}, destroy() { detached = true } }
+
+  t.mock.method(console, 'error', () => { throw new Error('application logger failed') })
+  t.after(() => successor.destroy())
+  gallery.use(reusable)
+  gallery.use({
+    name: 'failing',
+    install() {},
+    destroy() { throw new Error('extension cleanup failed') },
+  })
+
+  assert.doesNotThrow(() => gallery.destroy())
+  assert.equal(detached, true)
+  assert.doesNotThrow(() => successor.use(reusable))
+})

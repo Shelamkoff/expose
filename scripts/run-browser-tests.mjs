@@ -68,6 +68,51 @@ try {
   }
   console.log('Browser lifecycle passed:', result)
 
+  const frameUrl = `http://${host}:${port}/__expose_focus__`
+  await page.route(frameUrl, route => route.fulfill({
+    contentType: 'text/html', body: '<input aria-label="Slide input">',
+  }))
+  for (const kind of ['shadow', 'iframe', 'mixed']) {
+    await page.evaluate(async ({ kind, frameUrl }) => {
+      const { Expose } = await import('/src/index.js')
+      document.querySelector('#focus-origin').focus()
+      const src = kind === 'iframe' ? { type: 'iframe', url: frameUrl } : doc => {
+        const host = doc.createElement('article')
+        const input = doc.createElement('input')
+        input.setAttribute('aria-label', 'Slide input')
+        host.attachShadow({ mode: 'open' }).appendChild(input)
+        if (kind === 'mixed') {
+          const wrapper = doc.createElement('section')
+          const extra = doc.createElement('button')
+          extra.textContent = 'Slide action'
+          wrapper.append(host, extra)
+          return wrapper
+        }
+        return host
+      }
+      window.focusGallery = new Expose([{ src }], { animation: 'none' })
+      await window.focusGallery.open()
+    }, { kind, frameUrl })
+    try {
+      const container = kind === 'iframe' ? page.frameLocator('.expose iframe') : page
+      const input = container.getByRole('textbox', { name: 'Slide input' })
+      await input.waitFor()
+      const controls = [input]
+      if (kind === 'mixed') controls.push(page.getByRole('button', { name: 'Slide action' }))
+      controls.push(page.getByRole('button', { name: 'Close', exact: true }))
+      for (const [key, order] of [['Tab', [...controls, input]], ['Shift+Tab', controls.toReversed()]]) {
+        for (const target of order) {
+          await page.keyboard.press(key)
+          if (!await target.evaluate(el => el.matches(':focus'))) throw new Error(`${kind}: ${key} skipped ${target}`)
+        }
+      }
+    } finally { await page.evaluate(() => window.focusGallery.destroy()) }
+    if (!await page.locator('#focus-origin').evaluate(el => el.matches(':focus'))) {
+      throw new Error(`${kind}: opening control did not regain focus`)
+    }
+  }
+  console.log('Keyboard focus wraps through Shadow DOM and iframe slides')
+
   const strict = await browser.newPage()
   const strictErrors = []
   strict.on('pageerror', error => strictErrors.push(error.message))
@@ -101,12 +146,27 @@ try {
     })
     if (engineName === 'chromium' && !fixture.enforced) throw new Error('Trusted Types fixture is not enforced')
     if (fixture.icons !== 12) throw new Error('Missing built-in navigation/toolbar icons: ' + fixture.icons)
-    await strict.getByRole('button', { name: 'Autoplay', exact: true }).click()
-    await strict.getByRole('button', { name: 'Autoplay', exact: true }).click()
+    const currentThumb = strict.locator('.expose__thumb[aria-current="true"]')
+    const checkCurrentThumb = async index => {
+      if (await currentThumb.count() !== 1 || await currentThumb.getAttribute('aria-label') !== `Go to slide ${index}`) {
+        throw new Error(`The selected thumbnail does not identify slide ${index}`)
+      }
+    }
+    await checkCurrentThumb(1)
+    const autoplay = strict.getByRole('button', { name: 'Autoplay', exact: true })
+    if (await autoplay.getAttribute('aria-pressed') !== 'false') throw new Error('Missing initial autoplay state')
+    await autoplay.click()
+    if (await autoplay.getAttribute('aria-pressed') !== 'true') throw new Error('Autoplay start was not announced')
+    await autoplay.click()
+    if (await autoplay.getAttribute('aria-pressed') !== 'false') throw new Error('Autoplay stop was not announced')
+    await autoplay.click()
     await strict.getByRole('button', { name: 'Next slide', exact: true }).click()
     await strict.waitForFunction(() => window.strictGallery.getIndex() === 1)
+    await checkCurrentThumb(2)
+    if (await autoplay.getAttribute('aria-pressed') !== 'false') throw new Error('End of autoplay was not announced')
     await strict.getByRole('button', { name: 'Go to slide 1', exact: true }).click()
     await strict.waitForFunction(() => window.strictGallery.getIndex() === 0)
+    await checkCurrentThumb(1)
     await strict.getByRole('button', { name: 'Close', exact: true }).click()
     await strict.waitForSelector('.expose', { state: 'detached' })
     await strict.evaluate(() => window.strictGallery.destroy())

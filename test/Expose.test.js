@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Expose } from '../src/Expose.js'
+import { createAutoplay } from '../src/plugins/autoplay.js'
 
 // Small DOM fixture for deterministic lifecycle assertions; browser gestures
 // and layout remain covered by tests/browser/lifecycle.js.
@@ -345,6 +346,30 @@ test('adding a slide during navigation keeps the outgoing wrapper until the tran
   }
 }))
 
+test('closing refuses autoplay starts from code, stop listeners and the outgoing toolbar', async () => withDOM(async ({ document }) => {
+  const autoplay = createAutoplay()
+  const gallery = new Expose(slides(3), { animation: 'none', plugins: [autoplay] })
+  const starts = []
+  gallery.on('autoplay:start', () => starts.push(gallery.getIndex()))
+  try {
+    await gallery.open()
+    const closing = gallery.close()
+    assert.equal(autoplay.start(), false)
+    await closing
+    await gallery.open()
+    assert.equal(autoplay.start(), true)
+    gallery.once('autoplay:stop', () => autoplay.start())
+    gallery.once('close', () => {
+      document.querySelector('button[data-name]').dispatchEvent({ type: 'click', stopPropagation() {} })
+    })
+    await gallery.close()
+    assert.deepEqual(starts, [0])
+    assert.equal(autoplay.isActive(), false)
+    await gallery.open()
+    assert.equal(autoplay.start(), true)
+  } finally { gallery.destroy() }
+}))
+
 test('a close:complete listener can reopen and render the gallery immediately', async () => withDOM(async ({ document }) => {
   const gallery = new Expose(slides(3), { preload: 0, animation: 'none' })
   try {
@@ -485,6 +510,40 @@ test('destroying inside an open listener never attempts to animate a removed ove
     gallery.destroy()
     console.error = original
   }
+}))
+
+test('navigation from a neighbor load publishes both selections in order', async () => withDOM(async () => {
+  const gallery = new Expose(slides(3), { animation: 'none', preload: 1, loop: false })
+  const changes = []
+  let continued
+  try {
+    await gallery.open()
+    gallery.on('slide:load', ({ index }) => {
+      if (index === 2) continued = gallery.next()
+    })
+    gallery.on('slide:change', ({ index, slide }) => {
+      changes.push([index, slide.src, gallery.getIndex()])
+    })
+    await gallery.next()
+    await continued
+    assert.deepEqual(changes, [[1, '/image-1.jpg', 1], [2, '/image-2.jpg', 2]])
+  } finally { gallery.destroy() }
+}))
+
+test('a load callback during collection replacement observes the replacement before advancing', async () => withDOM(async () => {
+  const gallery = new Expose([{ src: '/start.jpg' }], { animation: 'none', preload: 1, loop: false })
+  const changes = []
+  let continued
+  try {
+    await gallery.open()
+    gallery.on('slide:load', ({ index }) => {
+      if (index === 1) continued = gallery.next()
+    })
+    gallery.on('slide:change', ({ slide }) => changes.push(slide.src))
+    gallery.setSlides(slides(2))
+    await continued
+    assert.deepEqual(changes, ['/image-0.jpg', '/image-1.jpg'])
+  } finally { gallery.destroy() }
 }))
 
 test('replacing slides from slide:load must cancel obsolete navigation without errors', async () => withDOM(async () => {

@@ -57,6 +57,151 @@ async function exerciseBuiltInAnimations() {
   return animations.length
 }
 
+async function exerciseInterruptedInitialFocus(action) {
+  const trigger = document.querySelector('#focus-origin')
+  const scrolling = () => getComputedStyle(document.documentElement).overflow
+  trigger.focus()
+  const before = scrolling()
+  const gallery = new Expose(slides, { animation: 'none' })
+  let interrupted = false
+  let closing
+  function interrupt(event) {
+    if (interrupted || !event.target.matches('[role="dialog"]')) return
+    interrupted = true
+    if (action === 'destroy') gallery.destroy()
+    else closing = gallery.close()
+  }
+  document.addEventListener('focusin', interrupt)
+  try {
+    await gallery.open()
+    await closing
+    assert(interrupted && !gallery.isOpen(), action + ' on initial focus did not dismiss the gallery')
+    assert(!document.querySelector('.expose'), action + ' on initial focus left an overlay')
+    assert(document.activeElement === trigger, action + ' on initial focus did not restore focus')
+    assert(scrolling() === before, action + ' on initial focus leaked the page scroll lock')
+  } finally {
+    document.removeEventListener('focusin', interrupt)
+    if (action === 'destroy') gallery.destroy()
+  }
+
+  const next = action === 'destroy' ? new Expose(slides, { animation: 'none' }) : gallery
+  try {
+    await next.open()
+    assert(next.isOpen() && scrolling() === 'hidden', 'A later open must lock scrolling')
+    await next.close()
+    assert(scrolling() === before, 'A later close must restore scrolling')
+  } finally { next.destroy() }
+}
+
+async function exerciseFailedCloseReporting() {
+  const animationError = new Error('Custom exit animation failed')
+  const reportingError = new Error('Host console adapter failed')
+  Expose.registerAnimation('broken-exit-reporting-test', {
+    enter(overlay) { overlay.style.opacity = '1' },
+    exit() { throw animationError },
+    transition() {},
+  })
+  const trigger = document.querySelector('#focus-origin')
+  const gallery = new Expose(slides, { animation: 'broken-exit-reporting-test' })
+  const underlyingOverflow = getComputedStyle(document.documentElement).overflow
+  let completions = 0
+  gallery.on('close:complete', () => { completions++ })
+  const consoleError = console.error
+  try {
+    for (const [index, throws] of [false, true, false].entries()) {
+      trigger.focus()
+      await gallery.open(index)
+      assert(gallery.isOpen() && gallery.getIndex() === index,
+        'Expose could not reopen after closing with a failed exit animation')
+      assert(getComputedStyle(document.documentElement).overflow === 'hidden',
+        'Expose did not acquire the initial scroll lock')
+      const reported = []
+      console.error = (_, error) => {
+        reported.push(error)
+        if (throws) throw reportingError
+      }
+      try {
+        await gallery.close()
+      } finally {
+        console.error = consoleError
+      }
+      assert(reported.length === 1 && reported[0] === animationError,
+        'Expose did not report the original animation error exactly once')
+      assert(!gallery.isOpen() && !document.querySelector('.expose'),
+        'A failed diagnostic reporter kept Expose mounted')
+      assert(getComputedStyle(document.documentElement).overflow === underlyingOverflow,
+        'A failed diagnostic reporter retained the scroll lock')
+      assert(document.activeElement === trigger, 'Expose did not restore focus after the failed exit animation')
+      assert(completions === index + 1, 'Expose did not publish close completion exactly once')
+    }
+  } finally {
+    gallery.destroy()
+  }
+}
+
+async function exerciseFailedMotionReporting(action) {
+  const animationError = new Error('Custom animation failed')
+  let pendingFailure = true
+  const failOnce = stage => {
+    if (action !== stage || !pendingFailure) return
+    pendingFailure = false
+    throw animationError
+  }
+  const animation = 'broken-' + action + '-reporting-test'
+  Expose.registerAnimation(animation, {
+    enter(overlay) {
+      failOnce('enter')
+      overlay.style.opacity = '1'
+    },
+    exit() {},
+    transition() { failOnce('transition') },
+  })
+  const gallery = new Expose(slides, { animation })
+  const complete = []
+  const changes = []
+  gallery.on('open:complete', ({ index }) => complete.push(index))
+  gallery.on('slide:change', ({ index }) => changes.push(index))
+  const visibleImages = () => [...document.querySelectorAll('.expose .expose__slide')]
+    .filter(slide => slide.style.display !== 'none')
+    .map(slide => slide.querySelector('img')?.alt)
+  const expectedIndex = action === 'enter' ? 0 : 1
+  const consoleError = console.error
+  try {
+    if (action === 'transition') await gallery.open(0)
+    const reported = []
+    console.error = (_, error) => {
+      reported.push(error)
+      throw new Error('Host console adapter failed during ' + action)
+    }
+    try {
+      if (action === 'enter') await gallery.open(0)
+      else await gallery.next()
+    } finally {
+      console.error = consoleError
+    }
+    assert(reported.length === 1 && reported[0] === animationError,
+      'Expose did not report the first ' + action + ' error exactly once')
+    const visible = visibleImages()
+    assert(gallery.isOpen() && gallery.getIndex() === expectedIndex
+      && visible.length === 1 && visible[0] === 'Image ' + (expectedIndex + 1),
+    'Expose left the visible slide and index inconsistent after ' + action)
+    assert(document.querySelector('.expose').style.opacity === '1', 'Expose left its overlay transparent')
+    assert(complete.length === 1 && complete[0] === 0, 'Expose did not deliver open completion exactly once')
+    assert(expectedIndex === 0 ? changes.length === 0 : changes.length === 1 && changes[0] === expectedIndex,
+      'Expose did not deliver the expected change after ' + action)
+
+    await gallery.next()
+    const recovered = visibleImages()
+    assert(gallery.getIndex() === expectedIndex + 1 && recovered.length === 1
+      && recovered[0] === 'Image ' + (expectedIndex + 2) && changes[expectedIndex] === expectedIndex + 1
+      && changes.length === expectedIndex + 1 && complete.length === 1,
+    'Expose did not recover for the next navigation after ' + action)
+    await gallery.close()
+  } finally {
+    gallery.destroy()
+  }
+}
+
 async function run() {
   const baselineListeners = activeDocumentListeners()
 
@@ -419,11 +564,16 @@ async function run() {
     'focus trap moved outside the dialog instead of wrapping to Close')
   fixedFocus.destroy()
 
+  await exerciseInterruptedInitialFocus('close')
+  await exerciseInterruptedInitialFocus('destroy')
+  await exerciseFailedCloseReporting()
+  await exerciseFailedMotionReporting('enter')
+  await exerciseFailedMotionReporting('transition')
   const animations = await exerciseBuiltInAnimations()
   assert(activeDocumentListeners() === baselineListeners, 'Expose leaked document listeners')
   assert(!document.querySelector('.expose'), 'Expose leaked an overlay')
   assert(!document.documentElement.classList.contains('expose-noscroll'), 'Expose leaked the body scroll lock')
-  return { flows: 14, animations, listeners: activeDocumentListeners() }
+  return { flows: 19, animations, listeners: activeDocumentListeners() }
 }
 
 try {

@@ -110,8 +110,10 @@ export class Toolbar {
     this.#buttonConfigs.set(config.name, config)
 
     if (config.toggle) {
-      this.#toggleStates.set(config.name, config.active || false)
-      if (config.active) btn.classList.add('expose__toolbar-btn--active')
+      const active = Boolean(config.active)
+      this.#toggleStates.set(config.name, active)
+      btn.setAttribute('aria-pressed', String(active))
+      if (active) btn.classList.add('expose__toolbar-btn--active')
     }
 
     const controller = new (this.#el.ownerDocument?.defaultView?.AbortController ?? AbortController)()
@@ -123,13 +125,7 @@ export class Toolbar {
       }
       try {
         if (config.toggle) {
-          const active = !this.#toggleStates.get(config.name)
-          this.#toggleStates.set(config.name, active)
-          btn.classList.toggle('expose__toolbar-btn--active', active)
-          if (config.onStateChange) {
-            const newIcon = config.onStateChange(active)
-            if (newIcon && this.#buttons.get(config.name) === btn) setToolbarIcon(btn, newIcon)
-          }
+          this.setToggleState(config.name, !this.#toggleStates.get(config.name))
         }
         const result = config.onClick()
         if (result && typeof result.then === 'function') {
@@ -266,9 +262,11 @@ export class Toolbar {
   setToggleState(name, active) {
     this.#toggleStates.set(name, active)
     const btn = this.#buttons.get(name)
-    if (btn) btn.classList.toggle('expose__toolbar-btn--active', active)
-
     const config = this.#buttonConfigs.get(name)
+    if (btn) {
+      btn.classList.toggle('expose__toolbar-btn--active', active)
+      if (config?.toggle) btn.setAttribute('aria-pressed', String(active))
+    }
     if (config?.onStateChange) {
       const newIcon = config.onStateChange(active)
       if (newIcon && btn && this.#buttons.get(name) === btn) setToolbarIcon(btn, newIcon)

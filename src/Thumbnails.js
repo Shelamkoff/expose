@@ -84,12 +84,14 @@ export class Thumbnails {
   setActive(index) {
     if (this.#activeIndex >= 0 && this.#activeIndex < this.#thumbs.length) {
       this.#thumbs[this.#activeIndex].classList.remove('expose__thumb--active')
+      this.#thumbs[this.#activeIndex].removeAttribute('aria-current')
     }
 
     this.#activeIndex = index
 
     if (index >= 0 && index < this.#thumbs.length) {
       this.#thumbs[index].classList.add('expose__thumb--active')
+      this.#thumbs[index].setAttribute('aria-current', 'true')
       this.#scrollToActive()
     }
   }

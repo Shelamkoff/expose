@@ -34,6 +34,8 @@ The static GitHub Pages demo includes a pinned copy of the MIT-licensed EventBus
 
 `exposeStylesUrl` is exported for hosts that create their own `<link>` element.
 
+In development, Vite resolves the CSS asset with `?url` even when dependencies are prebundled. For bundlers without `?url` support, use the standard ESM entry and import `@shelamkoff/expose/styles.css` directly.
+
 ## Quick start
 
 ```js

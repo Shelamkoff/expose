@@ -22,16 +22,26 @@ function isHtmlElement(element) {
   return typeof Constructor === 'function' && element instanceof Constructor
 }
 
+function reportError(report, error) {
+  try {
+    report(error)
+  } catch {
+    // A host logger must not interrupt lifecycle recovery.
+  }
+}
+
 function destroyPlugin(plugin, onError) {
+  const reportFailure = error => reportError(onError, error)
+
   try {
     const result = plugin.destroy?.()
     // Teardown is synchronous by contract, but observe erroneous Promise
     // returns so a rejecting extension cannot create unhandled rejections.
     if (result && typeof result.then === 'function') {
-      void Promise.resolve(result).catch(onError)
+      void Promise.resolve(result).catch(reportFailure)
     }
   } catch (error) {
-    onError(error)
+    reportFailure(error)
   }
 }
 
@@ -163,6 +173,8 @@ export class Expose {
 
   /** @type {{ from: number, to: number, generation: number } | null} */
   #navigationWindow = null
+
+  #publishingSlide = false
 
   /** @type {Promise<void> | null} */
   #closePromise = null
@@ -406,7 +418,7 @@ export class Expose {
       getSlide: () => this.getSlide(),
       getSlides: () => this.getSlides(),
       getSlideCount: () => this.#slides.length,
-      isOpen: () => this.#isOpen,
+      isOpen: () => this.#isOpen && !this.#closing && !this.#destroyed,
       options: Object.freeze(publicOptions),
 
       // DOM access (live getters)
@@ -530,6 +542,8 @@ export class Expose {
     state.instances.push(this)
     try {
       this.#buildDOM()
+      // Focusing the dialog can synchronously close or destroy the gallery.
+      if (this.#destroyed || this.#closing || !this.#isOpen || !this.#overlay) return
       lockBodyScroll(document)
       this.#bodyScrollLocked = true
 
@@ -571,7 +585,7 @@ export class Expose {
       await this.#animationManager.enter(openingOverlay, this.#getAnimationName(), animationController.signal)
     } catch (error) {
       if (this.#overlay === openingOverlay) openingOverlay.style.opacity = '1'
-      console.error('Expose: enter animation failed', error)
+      reportError(failure => console.error('Expose: enter animation failed', failure), error)
     } finally {
       // A cancelled enter must not unlock a newer navigation transition.
       if (this.#animationController === animationController) {
@@ -622,7 +636,7 @@ export class Expose {
       try {
         await this.#animationManager.exit(this.#overlay, this.#getAnimationName(), animationController.signal)
       } catch (error) {
-        console.error('Expose: exit animation failed', error)
+        reportError(failure => console.error('Expose: exit animation failed', failure), error)
       } finally {
         if (this.#animationController === animationController) this.#animationController = null
         if (this.#lifecycleVersion === lifecycleVersion) this.#isAnimating = false
@@ -715,20 +729,7 @@ export class Expose {
         return
       }
       this.#currentIndex = Math.max(0, Math.min(this.#currentIndex, this.#slides.length - 1))
-      this.#renderSlide(this.#currentIndex)
-      if (!isCurrent()) return
-      this.#showSlide(this.#currentIndex)
-      this.#preloadNeighbors()
-      if (!isCurrent()) return
-      this.#evictOutsideWindow()
-      if (!isCurrent()) return
-      this.#activateMedia(this.#currentIndex)
-      this.#syncNavigation()
-      this.#updateToolbar()
-      this.#events.emit('slide:change', {
-        index: this.#currentIndex,
-        slide: this.#slides[this.#currentIndex],
-      })
+      this.#publishSlide(generation, true)
       if (!isCurrent()) return
     }
     this.#events.emit('slides:change', { slides: this.getSlides() })
@@ -804,24 +805,7 @@ export class Expose {
     this.#slideElements = newMap
 
     if (this.#isOpen) {
-      const isCurrent = () => !this.#destroyed && this.#isOpen && !this.#closing
-        && this.#lifecycleVersion === generation && this.#slideContainer !== null
-      this.#renderSlide(this.#currentIndex)
-      if (!isCurrent()) return
-      this.#showSlide(this.#currentIndex)
-      this.#preloadNeighbors()
-      if (!isCurrent()) return
-      this.#evictOutsideWindow()
-      if (!isCurrent()) return
-      this.#activateMedia(this.#currentIndex)
-      this.#syncNavigation()
-      this.#updateToolbar()
-      if (!isCurrent()) return
-      this.#events.emit('slide:change', {
-        index: this.#currentIndex,
-        slide: this.#slides[this.#currentIndex],
-      })
-      if (!isCurrent()) return
+      this.#publishSlide(generation, true)
     }
     if (this.#destroyed || this.#closing || this.#lifecycleVersion !== generation) return
     this.#events.emit('slides:change', { slides: this.getSlides() })
@@ -958,6 +942,18 @@ export class Expose {
     this.#toolbar.appendCloseButton()
     this.#overlay.appendChild(this.#toolbar.element)
 
+    // Keydown inside an iframe never reaches this document. Catch a backwards
+    // tab at the entrance to the dialog without reading the frame's contents.
+    const guard = document.createElement('span')
+    guard.tabIndex = 0
+    guard.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none'
+    guard.addEventListener('focus', () => {
+      if (modalState(document).instances.at(-1) !== this) return
+      const last = this.#focusableElements().at(-1)
+      ;(last ?? this.#overlay).focus({ preventScroll: true })
+    }, { signal })
+    signal.addEventListener('abort', () => guard.remove(), { once: true })
+    document.body.appendChild(guard)
     document.body.appendChild(this.#overlay)
     this.#overlay.focus({ preventScroll: true })
   }
@@ -1011,11 +1007,9 @@ export class Expose {
     }
   }
 
-  /** @param {KeyboardEvent} event */
-  #trapFocus(event) {
-    if (!this.#overlay) return
+  #focusableElements() {
     const document = this.#document
-    const focusable = [...this.#overlay.querySelectorAll(
+    return [...this.#overlay.querySelectorAll(
       'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"])',
     )].filter(element => {
       if (!isHtmlElement(element) || element.getClientRects().length === 0) return false
@@ -1026,6 +1020,25 @@ export class Expose {
       const style = document.defaultView?.getComputedStyle(element) ?? globalThis.getComputedStyle(element)
       return style.visibility === 'visible'
     })
+  }
+
+  // The host query cannot see tabbable children of a shadow root or frame.
+  // When one precedes the first ordinary control, let the browser navigate
+  // back through that content. The focus guard handles the outer boundary.
+  #canWrapBefore(first) {
+    if (!this.#slideContainer.contains(first)) return false
+    for (const element of this.#slideContainer.querySelectorAll('*')) {
+      if (element === first) return true
+      if (element.shadowRoot || element.matches('iframe, video[controls], audio[controls]')) return false
+    }
+    return false
+  }
+
+  /** @param {KeyboardEvent} event */
+  #trapFocus(event) {
+    if (!this.#overlay) return
+    const document = this.#document
+    const focusable = this.#focusableElements()
     if (focusable.length === 0) {
       event.preventDefault()
       this.#overlay.focus({ preventScroll: true })
@@ -1036,12 +1049,13 @@ export class Expose {
     if (!this.#overlay.contains(document.activeElement)) {
       event.preventDefault()
       ;(event.shiftKey ? last : first).focus()
-    } else if (event.shiftKey && (document.activeElement === first || document.activeElement === this.#overlay)) {
+    } else if (event.shiftKey && (document.activeElement === this.#overlay
+      || (document.activeElement === first && this.#canWrapBefore(first)))) {
       event.preventDefault()
       last.focus()
     } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault()
-      first.focus()
+      // Start native Tab navigation at the overlay, including embedded content.
+      this.#overlay.focus({ preventScroll: true })
     }
   }
 
@@ -1236,6 +1250,13 @@ export class Expose {
   async #goToAnimated(index, direction) {
     const prevIndex = this.#currentIndex
     const lifecycleVersion = this.#lifecycleVersion
+    // Let preload, cleanup and change callbacks finish observing one selection
+    // before navigation requested by those callbacks can replace it.
+    if (this.#publishingSlide) {
+      await Promise.resolve()
+      if (this.#lifecycleVersion !== lifecycleVersion || this.#currentIndex !== prevIndex
+        || this.#isAnimating || this.#closing || !this.#isOpen) return
+    }
     const navigation = { from: prevIndex, to: index, generation: lifecycleVersion }
     this.#navigationWindow = navigation
     this.#isAnimating = true
@@ -1268,7 +1289,7 @@ export class Expose {
         }
       }
     } catch (error) {
-      console.error('Expose: slide transition failed', error)
+      reportError(failure => console.error('Expose: slide transition failed', failure), error)
     } finally {
       const stillCurrent = this.#lifecycleVersion === lifecycleVersion
       this.#resetTransitionStyles(currentEntry?.el, nextEntry?.el, stillCurrent)
@@ -1276,20 +1297,32 @@ export class Expose {
       if (stillCurrent) this.#isAnimating = false
     }
 
-    if (this.#destroyed || !this.#isOpen || this.#lifecycleVersion !== lifecycleVersion) return
-    if (this.#slideElements.has(this.#currentIndex)) {
-      this.#showSlide(this.#currentIndex)
+    this.#publishSlide(lifecycleVersion, false)
+  }
+
+  #publishSlide(generation, collectionChanged) {
+    const isCurrent = () => !this.#destroyed && this.#isOpen && !this.#closing
+      && this.#lifecycleVersion === generation && this.#slideContainer !== null
+    if (!isCurrent()) return
+    const publishing = this.#publishingSlide
+    this.#publishingSlide = true
+    try {
+      const index = this.#currentIndex
+      if (collectionChanged) this.#renderSlide(index)
+      if (!isCurrent() || !this.#slideElements.has(index)) return
+      this.#showSlide(index)
       this.#preloadNeighbors()
-      if (this.#destroyed || !this.#isOpen || this.#closing
-        || this.#lifecycleVersion !== lifecycleVersion) return
+      if (!isCurrent()) return
       this.#evictOutsideWindow()
-      if (this.#destroyed || !this.#isOpen || this.#closing
-        || this.#lifecycleVersion !== lifecycleVersion) return
+      if (!isCurrent()) return
+      if (collectionChanged) {
+        this.#activateMedia(index)
+        this.#syncNavigation()
+      }
       this.#updateToolbar()
-      this.#events.emit('slide:change', {
-        index: this.#currentIndex,
-        slide: this.#slides[this.#currentIndex],
-      })
+      if (isCurrent()) this.#events.emit('slide:change', { index, slide: this.#slides[index] })
+    } finally {
+      this.#publishingSlide = publishing
     }
   }
 

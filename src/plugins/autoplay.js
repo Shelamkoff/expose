@@ -62,11 +62,11 @@ export function createAutoplay(options = {}) {
   }
 
   function start() {
-    if (active) return true
     if (!ctx?.isOpen() || isAtEnd(ctx)) {
-      syncInactiveUi()
+      stop()
       return false
     }
+    if (active) return true
     active = true
     const c = ctx
     schedule(c)

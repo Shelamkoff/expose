@@ -98,6 +98,7 @@ export interface PluginContext {
   getSlide(): SlideData | null
   getSlides(): SlideData[]
   getSlideCount(): number
+  /** Whether plugins can act on the gallery. False as soon as close() or destroy() starts. */
   isOpen(): boolean
   options: Readonly<ExposeOptions>
 
