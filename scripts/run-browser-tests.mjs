@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { chromium, firefox, webkit } from 'playwright'
 
 const host = '127.0.0.1'
@@ -12,6 +13,19 @@ const engine = Object.hasOwn(engines, engineName) ? engines[engineName] : null
 if (!engine) throw new RangeError(`Unsupported Expose test browser: ${engineName}`)
 const executablePath = process.env.EXPOSE_BROWSER_EXECUTABLE_PATH
   || (engine === chromium ? process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH : undefined)
+
+// Resolve the installed dependency even when it is hoisted outside the demo root.
+// Only Playwright fixtures receive these modules. The demo server stays rooted.
+const eventBus = import.meta.resolve('@shelamkoff/event-bus')
+async function newFixturePage(browser) {
+  const page = await browser.newPage()
+  for (const file of ['index.js', 'src/EventBus.js']) {
+    const target = new URL('/node_modules/@shelamkoff/event-bus/dist/' + file, url)
+    const source = fileURLToPath(new URL(file, eventBus))
+    await page.route(target.href, route => route.fulfill({ path: source, contentType: 'text/javascript' }))
+  }
+  return page
+}
 
 const server = spawn(process.execPath, ['scripts/dev-server.mjs'], {
   env: { ...process.env, HOST: host, PORT: String(port) },
@@ -56,7 +70,7 @@ try {
     executablePath: executablePath || undefined,
   })
   console.log(`Browser: ${engineName} ${browser.version()}`)
-  const page = await browser.newPage()
+  const page = await newFixturePage(browser)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(url, { waitUntil: 'load' })
@@ -113,7 +127,7 @@ try {
   }
   console.log('Keyboard focus wraps through Shadow DOM and iframe slides')
 
-  const strict = await browser.newPage()
+  const strict = await newFixturePage(browser)
   const strictErrors = []
   strict.on('pageerror', error => strictErrors.push(error.message))
   try {
@@ -174,7 +188,7 @@ try {
     console.log('Built-in controls under strict Trusted Types CSP passed')
   } finally { await strict.close() }
 
-  const realms = await browser.newPage()
+  const realms = await newFixturePage(browser)
   const realmErrors = []
   realms.on('pageerror', error => realmErrors.push(error.message))
   try {
