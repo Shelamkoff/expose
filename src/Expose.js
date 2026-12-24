@@ -895,7 +895,7 @@ export class Expose {
 
     // Keyboard
     this.#keyHandler = (e) => {
-      if (modalState(document).instances.at(-1) !== this || e.isComposing || e.defaultPrevented) return
+      if (modalState(document).instances.at(-1) !== this || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return
       if (e.key === 'Escape') {
         e.preventDefault()
         void this.close()

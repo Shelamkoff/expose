@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Expose } from '../src/Expose.js'
 import { createAutoplay } from '../src/plugins/autoplay.js'
+import { createFullscreen, createCaptions, createThumbnails } from '../src/plugins/index.js'
 
 // Small DOM fixture for deterministic lifecycle assertions; browser gestures
 // and layout remain covered by tests/browser/lifecycle.js.
@@ -873,4 +874,222 @@ test('reentrant removal of the same slide from renderer cleanup is not applied t
     assert.equal(gallery.getSlide()?.src, '/second.jpg')
     assert.equal(document.querySelectorAll('.expose__slide').length, 1)
   } finally { gallery.destroy() }
+}))
+
+test('next and previous wrap only the open gallery and release change listeners', async () => withDOM(async () => {
+  const gallery = new Expose(slides(3), { animation: 'none', loop: true, preload: 0 })
+  try {
+    await gallery.open(2)
+    const changes = []
+    const listen = ({ index }) => changes.push(index)
+    gallery.on('slide:change', listen)
+    await gallery.next()
+    assert.equal(gallery.getSlide().src, '/image-0.jpg')
+    gallery.off('slide:change', listen)
+    await gallery.prev()
+    assert.equal(gallery.getIndex(), 2)
+    assert.deepEqual(changes, [0])
+  } finally { gallery.destroy() }
+}))
+
+test('the public entry registers the built-in animations and supports immediate switching', async () => {
+  const { AnimationManager } = await import('../src/index.js')
+  const names = [
+    'blinds', 'blur', 'cube', 'drop', 'fade', 'flip', 'fold', 'glitch', 'iris',
+    'none', 'puzzle', 'rotate', 'scatter', 'slide', 'stack', 'swirl', 'wipe', 'zoom-in',
+  ]
+  for (const name of names) {
+    for (const method of ['enter', 'transition', 'exit']) {
+      assert.equal(typeof AnimationManager.get(name)?.[method], 'function', name + '.' + method)
+    }
+  }
+  const instant = AnimationManager.get('none')
+  const overlay = new Element('div')
+  const current = new Element('div')
+  const next = new Element('div')
+  next.style.display = 'none'
+  instant.enter(overlay)
+  assert.equal(overlay.style.opacity, '1')
+  instant.transition(current, next)
+  assert.equal(current.style.display, 'none')
+  assert.equal(next.style.display, '')
+  instant.exit(overlay)
+  assert.equal(overlay.style.opacity, '0')
+})
+
+test('a composition Escape leaves the gallery open until an ordinary Escape', async () => withDOM(async ({ document }) => {
+  const events = new EventTarget()
+  document.addEventListener = events.addEventListener.bind(events)
+  document.removeEventListener = events.removeEventListener.bind(events)
+  const gallery = new Expose(slides(1), { animation: 'none' })
+  const escape = flags => events.dispatchEvent(Object.assign(
+    new Event('keydown', { cancelable: true }), { key: 'Escape' }, flags,
+  ))
+  try {
+    await gallery.open()
+    assert.equal(escape({ isComposing: true }), true)
+    assert.equal(escape({ keyCode: 229 }), true)
+    assert.equal(gallery.isOpen(), true)
+    assert.equal(escape({}), false)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(gallery.isOpen(), false)
+  } finally { gallery.destroy() }
+}))
+
+test('rotation and flips follow each image and are cleared when replacing the gallery', async () => withDOM(async ({ document }) => {
+  const { createTransform } = await import('../src/plugins/transform.js')
+  const gallery = new Expose(slides(2), { preload: 0, animation: 'none' })
+  const transform = createTransform()
+  gallery.use(transform)
+  const surface = () => document.querySelector('.expose__slide-transform')
+  try {
+    await gallery.open(0)
+    transform.rotateCW()
+    transform.flipH()
+    assert.match(surface().style.transform, /rotate\(90deg\).*scaleX\(-1\)/)
+    await gallery.goTo(1)
+    transform.flipV()
+    assert.match(surface().style.transform, /rotate\(0deg\).*scaleX\(1\).*scaleY\(-1\)/)
+    await gallery.goTo(0)
+    assert.match(surface().style.transform, /rotate\(90deg\).*scaleX\(-1\)/)
+    transform.rotateCCW()
+    gallery.setSlides([{ src: '/replacement.jpg' }])
+    assert.doesNotMatch(surface().style.transform, /scale[XY]\(-1\)/)
+    assert.equal(gallery.getSlide().src, '/replacement.jpg')
+  } finally { gallery.destroy() }
+  assert.doesNotThrow(() => transform.rotateCW())
+}))
+
+test('zoom respects its bounds and releases the current image on slide changes and close', async () => withDOM(async () => {
+  const { createZoom } = await import('../src/plugins/zoom.js')
+  const gallery = new Expose(slides(2), { preload: 0, animation: 'none' })
+  const zoom = createZoom({ step: 0.5, max: 2 })
+  gallery.use(zoom)
+  try {
+    await gallery.open(0)
+    zoom.zoomIn()
+    assert.equal(zoom.getScale(), 1.5)
+    zoom.zoomIn()
+    zoom.zoomIn()
+    assert.equal(zoom.getScale(), 2)
+    await gallery.goTo(1)
+    assert.equal(zoom.getScale(), 1)
+    zoom.zoomOut()
+    assert.equal(zoom.getScale(), 1)
+    zoom.zoomIn()
+    await gallery.close()
+    assert.equal(zoom.getScale(), 1)
+    await gallery.open(0)
+    assert.equal(zoom.getScale(), 1)
+  } finally { gallery.destroy() }
+  zoom.zoomIn()
+  assert.equal(zoom.getScale(), 1)
+}))
+
+test('closing a gallery during fullscreen handoff cannot promote the retired overlay', async () => withDOM(async ({ document }) => {
+  const fullscreen = createFullscreen()
+  const gallery = new Expose(slides(1), { animation: 'none', plugins: [fullscreen] })
+  try {
+    await gallery.open()
+    const old = document.querySelector('.expose')
+    const requests = []
+    old.requestFullscreen = async () => { requests.push(old) }
+    document.fullscreenElement = document.createElement('video')
+    let finish
+    document.exitFullscreen = () => new Promise(resolve => { finish = resolve })
+    const pending = fullscreen.toggle()
+    await gallery.close()
+    await gallery.open()
+    document.fullscreenElement = null
+    finish()
+    await pending
+    assert.equal(requests.length, 0)
+    const current = document.querySelector('.expose')
+    current.requestFullscreen = async () => { document.fullscreenElement = current }
+    await fullscreen.toggle()
+    assert.equal(document.fullscreenElement, current)
+    document.exitFullscreen = async () => { document.fullscreenElement = null }
+    await fullscreen.toggle()
+    assert.equal(document.fullscreenElement, null)
+  } finally { gallery.destroy() }
+}))
+
+test('captions and thumbnail selection follow navigation, replacement and reopening', async () => withDOM(async ({ document }) => {
+  const items = [{ src: '/lake.jpg', caption: 'Lake & trees' }, { src: '/stars.jpg' }]
+  const gallery = new Expose(items, {
+    animation: 'none', plugins: [createCaptions(), createThumbnails({ width: 72, height: 54 })],
+  })
+  const caption = () => document.querySelector('.expose__caption')
+  const thumbs = () => document.querySelectorAll('.expose__thumb')
+  const active = () => thumbs().map(node => node.attributes.get('aria-current') === 'true')
+  try {
+    await gallery.open()
+    assert.equal(caption().textContent, 'Lake & trees')
+    assert.deepEqual(active(), [true, false])
+    assert.equal(thumbs()[0].style.width, '72px')
+    assert.equal(thumbs()[1].style.height, '54px')
+    const changed = new Promise(resolve => gallery.once('slide:change', resolve))
+    thumbs()[1].dispatchEvent({ type: 'click', stopPropagation() {} })
+    await changed
+    assert.deepEqual(active(), [false, true])
+    assert.equal(caption().style.display, 'none')
+    gallery.setSlides([{ src: '/other.jpg', caption: 'Other' }])
+    assert.deepEqual(active(), [true])
+    assert.equal(caption().textContent, 'Other')
+    assert.equal(caption().style.display, '')
+    await gallery.close()
+    assert.equal(caption(), null)
+    assert.equal(thumbs().length, 0)
+    await gallery.open()
+    assert.equal(document.querySelectorAll('.expose__caption').length, 1)
+    assert.deepEqual(active(), [true])
+  } finally { gallery.destroy() }
+  assert.equal(thumbs().length, 0)
+  assert.equal(caption(), null)
+}))
+
+test('built-in transitions keep the destination visible and remove temporary image tiles', async t => withDOM(async ({ document }) => {
+  const { AnimationManager } = await import('../src/index.js')
+  // Only the scheduling boundary is virtual. A frame advances time without
+  // waiting through the full duration of every transition in the suite.
+  let now = 0
+  document.defaultView = {
+    requestAnimationFrame: callback => setImmediate(() => callback(now += 16)),
+    cancelAnimationFrame: clearImmediate,
+    setTimeout: callback => setImmediate(callback),
+    clearTimeout: clearImmediate,
+  }
+  const manager = new AnimationManager(64)
+  for (const name of [
+    'fade', 'slide', 'zoom-in', 'flip', 'none', 'scatter', 'puzzle', 'cube', 'stack',
+    'wipe', 'iris', 'blinds', 'blur', 'drop', 'rotate', 'fold', 'swirl', 'glitch',
+  ]) {
+    await t.test(name, async () => {
+      assert.ok(AnimationManager.get(name), 'animation registered by public entry')
+      const overlay = document.createElement('div')
+      const track = overlay.appendChild(document.createElement('div'))
+      const a = track.appendChild(document.createElement('div'))
+      const b = track.appendChild(document.createElement('div'))
+      const left = a.appendChild(document.createElement('img'))
+      const right = b.appendChild(document.createElement('img'))
+      left.src = '/left.png'
+      right.src = '/right.png'
+      b.style.display = 'none'
+      await manager.enter(overlay, name)
+      assert.equal(overlay.style.opacity, '1')
+      for (const [from, to, direction] of [[a, b, 1], [b, a, -1]]) {
+        await manager.transition(from, to, direction, name)
+        assert.equal(from.style.display, 'none')
+        assert.notEqual(to.style.display, 'none')
+        assert.notEqual(to.style.opacity, '0')
+        assert.notEqual(left.style.visibility, 'hidden')
+        assert.notEqual(right.style.visibility, 'hidden')
+        assert.deepEqual(a.children, [left])
+        assert.deepEqual(b.children, [right])
+        assert.ok(!to.style.transition && !track.style.perspective)
+      }
+      await manager.exit(overlay, name)
+      assert.equal(overlay.style.opacity, '0')
+    })
+  }
 }))

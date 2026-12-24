@@ -55,6 +55,7 @@ export class AnimationManager {
    * @returns {Promise<void>}
    */
   async enter(overlay, animationName, signal) {
+    if (signal?.aborted) return
     const anim = AnimationManager.#registry.get(animationName)
     if (!anim) {
       overlay.style.opacity = '1'
@@ -71,6 +72,7 @@ export class AnimationManager {
    * @returns {Promise<void>}
    */
   async exit(overlay, animationName, signal) {
+    if (signal?.aborted) return
     const anim = AnimationManager.#registry.get(animationName)
     if (!anim) {
       overlay.style.opacity = '0'
@@ -89,6 +91,7 @@ export class AnimationManager {
    * @returns {Promise<void>}
    */
   async transition(current, next, direction, animationName, signal) {
+    if (signal?.aborted) return
     const anim = AnimationManager.#registry.get(animationName)
     if (!anim) {
       current.style.display = 'none'
@@ -99,7 +102,6 @@ export class AnimationManager {
   }
 
   async #run(task, signal) {
-    if (signal?.aborted) return
     await new Promise((resolve, reject) => {
       let settled = false
       const finish = (callback, value) => {

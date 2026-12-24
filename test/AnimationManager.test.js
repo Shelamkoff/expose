@@ -61,3 +61,21 @@ test('requestAnimationFrame helper rejects thrown callback errors', async () => 
     globalThis.requestAnimationFrame = previous
   }
 })
+
+test('an aborted transition to an unknown animation leaves the visible slide and overlay alone', async () => {
+  const manager = new AnimationManager()
+  const overlay = { style: { opacity: '0.5' } }
+  const current = { style: { display: 'block' } }
+  const next = { style: { display: 'none' } }
+  const signal = AbortSignal.abort()
+  await manager.transition(current, next, 1, 'not-registered', signal)
+  assert.equal(current.style.display, 'block')
+  assert.equal(next.style.display, 'none')
+  await manager.enter(overlay, 'not-registered', signal)
+  assert.equal(overlay.style.opacity, '0.5')
+  await manager.exit(overlay, 'not-registered', signal)
+  assert.equal(overlay.style.opacity, '0.5')
+  await manager.transition(current, next, 1, 'not-registered')
+  assert.equal(current.style.display, 'none')
+  assert.equal(next.style.display, '')
+})

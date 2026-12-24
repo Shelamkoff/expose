@@ -12,8 +12,9 @@ export function createFullscreen() {
   let unsubs = []
 
   async function toggle() {
-    if (!ctx) return
-    const overlay = ctx.getOverlay()
+    const owner = ctx
+    if (!owner?.isOpen()) return
+    const overlay = owner.getOverlay()
     if (!overlay) return
     const document = overlay.ownerDocument ?? globalThis.document
 
@@ -21,7 +22,10 @@ export function createFullscreen() {
       if (document.fullscreenElement === overlay) {
         await document.exitFullscreen()
       } else {
-        if (document.fullscreenElement) await document.exitFullscreen()
+        if (document.fullscreenElement) {
+          await document.exitFullscreen()
+          if (ctx !== owner || !owner.isOpen() || owner.getOverlay() !== overlay) return
+        }
         await overlay.requestFullscreen()
       }
     } catch (error) {
