@@ -1,6 +1,6 @@
 {
   "name": "@shelamkoff/expose",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "description": "Framework-agnostic fullscreen lightbox and media gallery with animations, zoom, thumbnails, video, iframes, and composable plugins",
   "type": "module",
   "sideEffects": [
