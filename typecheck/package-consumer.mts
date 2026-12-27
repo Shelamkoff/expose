@@ -1,3 +1,4 @@
+import '@shelamkoff/expose/styles.css'
 import { Expose, createZoom, exposeStylesUrl, type ExposePlugin } from '@shelamkoff/expose'
 
 const plugin: ExposePlugin = {
