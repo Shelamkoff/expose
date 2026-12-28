@@ -399,3 +399,71 @@ test('destroy cannot leave autoplay running when a stop observer calls start', (
   assert.equal(timers.size, 0)
   assert.deepEqual(events, ['autoplay:start', 'autoplay:stop'])
 })
+
+function galleryDownload() {
+  const handlers = new Map()
+  const plugin = createDownload()
+  plugin.install({
+    getSlide: () => ({ src: 'https://example.test/image.jpg', download: true }),
+    resolveType: () => 'image',
+    toolbar: { add() {}, remove() {} },
+    on(event, handler) {
+      handlers.set(event, handler)
+      return () => handlers.delete(event)
+    },
+  })
+  return { plugin, close: () => handlers.get('close')() }
+}
+
+test('reentrant download during abort remains owned and can be cancelled by close', async t => {
+  const { plugin, close } = galleryDownload()
+  const signals = []
+  let nested
+  t.mock.method(globalThis, 'fetch', (_url, { signal }) => {
+    signals.push(signal)
+    return Promise.resolve({ ok: true, blob: async () => new Blob() })
+  })
+  try {
+    const first = plugin.download()
+    signals[0].addEventListener('abort', () => { nested = plugin.download() })
+    const second = plugin.download()
+    close()
+    await Promise.all([first, second, nested])
+    assert.equal(signals.length, 2)
+    assert.ok(signals.every(signal => signal.aborted))
+  } finally { plugin.destroy() }
+})
+
+test('an aborted download ignores a late response without buffering its body', async t => {
+  const { plugin, close } = galleryDownload()
+  let reads = 0, cancels = 0
+  t.mock.method(globalThis, 'fetch', async () => ({
+    ok: true,
+    body: { async cancel() { cancels++ } },
+    async blob() { reads++; return new Blob() },
+  }))
+  try {
+    const pending = plugin.download()
+    close()
+    await pending
+    assert.deepEqual({ reads, cancels }, { reads: 0, cancels: 1 })
+  } finally { plugin.destroy() }
+})
+
+test('closing a gallery cannot start another download through the abort listener', async t => {
+  const { plugin, close } = galleryDownload()
+  const signals = []
+  let nested
+  t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+    signals.push(signal)
+    return { ok: true, blob: async () => new Blob() }
+  })
+  try {
+    const first = plugin.download()
+    signals[0].addEventListener('abort', () => { nested = plugin.download() })
+    close()
+    await Promise.all([first, nested])
+    assert.equal(signals.length, 1)
+    assert.equal(signals[0].aborted, true)
+  } finally { plugin.destroy() }
+})

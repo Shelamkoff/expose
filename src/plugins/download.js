@@ -27,16 +27,20 @@ export function createDownload() {
   let ctx = null
   /** @type {AbortController | null} */
   let request = null
+  let closing = false
   /** @type {Array<() => void>} */
   let unsubs = []
 
   function abortRequest() {
-    request?.abort()
+    const previous = request
     request = null
+    if (!previous) return
+    closing = true
+    try { previous.abort() } finally { closing = false }
   }
 
   async function download() {
-    if (!ctx) return
+    if (!ctx || closing) return
     const slide = ctx.getSlide()
     if (!slide) return
 
@@ -46,13 +50,21 @@ export function createDownload() {
     const url = renderer.getDownloadUrl(slide) || safeMediaUrl(extractUrl(slide.src), 'download', document)
     if (!url) return
 
-    request?.abort()
+    // Reserve the new request first. Synchronous abort handlers may start
+    // a newer download, close the gallery or destroy the plugin.
+    const previous = request
     request = new (view.AbortController ?? AbortController)()
     const signal = request.signal
+    previous?.abort()
+    if (signal.aborted) return
     /** @type {string | undefined} */
     let blobUrl
     try {
       const response = await view.fetch(url, { signal })
+      if (signal.aborted || !ctx) {
+        void response.body?.cancel().catch(() => {})
+        return
+      }
       if (!response.ok) throw new Error(`Download failed with HTTP ${response.status}`)
       const blob = await response.blob()
       if (signal.aborted || !ctx) return
