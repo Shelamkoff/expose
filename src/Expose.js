@@ -23,6 +23,34 @@ function isHtmlElement(element) {
   return typeof Constructor === 'function' && element instanceof Constructor
 }
 
+function focusPath(document) {
+  const path = []
+  for (let active = document.activeElement; active; active = active.shadowRoot?.activeElement) {
+    if (typeof active.focus === 'function') path.push(active)
+  }
+  return path.reverse()
+}
+
+function restoreFocus(document, path, overlay) {
+  // A component may have replaced or disabled its control while the gallery
+  // was open. Give its shadow hosts a chance to delegate focus again.
+  for (const target of path ?? []) {
+    if (!target.isConnected || target.ownerDocument !== document) continue
+    if (overlay && !containsFocusTarget(overlay, target)) continue
+    const before = document.activeElement
+    target.focus({ preventScroll: true })
+    if (document.activeElement !== before || target === before) return
+  }
+  overlay?.focus({ preventScroll: true })
+}
+
+function containsFocusTarget(overlay, element) {
+  for (let node = element; node; node = node.getRootNode?.()?.host) {
+    if (overlay.contains(node)) return true
+  }
+  return false
+}
+
 function reportError(report, error) {
   try {
     const result = report(error)
@@ -551,7 +579,7 @@ export class Expose {
     this.#currentIndex = Math.max(0, Math.min(raw, this.#slides.length - 1))
     this.#isOpen = true
     ++this.#lifecycleVersion
-    this.#previousFocus = isHtmlElement(document.activeElement) ? document.activeElement : null
+    this.#previousFocus = focusPath(document)
     if (state.instances.length === 0) state.rootFocus = this.#previousFocus
 
     state.instances.push(this)
@@ -1088,11 +1116,9 @@ export class Expose {
       if (wasTopmost) {
         const underneath = state.instances.at(-1)
         if (underneath?.#overlay) {
-          const target = previousFocus?.isConnected && underneath.#overlay.contains(previousFocus)
-            ? previousFocus : underneath.#overlay
-          target.focus({ preventScroll: true })
-        } else if (state.rootFocus?.isConnected) {
-          state.rootFocus.focus({ preventScroll: true })
+          restoreFocus(document, previousFocus, underneath.#overlay)
+        } else {
+          restoreFocus(document, state.rootFocus)
         }
       }
       if (state.instances.length === 0) {

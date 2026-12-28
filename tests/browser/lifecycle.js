@@ -57,6 +57,66 @@ async function exerciseBuiltInAnimations() {
   return animations.length
 }
 
+async function exerciseShadowFocusReturn() {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const gallery = new Expose(slides, { animation: 'none' })
+  const nested = new Expose(slides, { animation: 'none' })
+  function addTrigger(parent) {
+    const inner = document.createElement('div')
+    parent.attachShadow({ mode: 'open' }).append(inner)
+    const button = document.createElement('button')
+    inner.attachShadow({ mode: 'open' }).append(button)
+    button.focus()
+    return button
+  }
+  try {
+    const trigger = addTrigger(host)
+    await gallery.open()
+    const control = document.createElement('div')
+    document.querySelector('.expose').append(control)
+    const nestedTrigger = addTrigger(control)
+    await nested.open()
+    await nested.close()
+    assert(nestedTrigger.matches(':focus'), 'Closing the top gallery lost focus inside the lower shadow tree')
+    await gallery.close()
+    assert(trigger.matches(':focus'), 'Closing the gallery lost its original shadow trigger')
+
+    host.tabIndex = 0
+    await gallery.open()
+    trigger.disabled = true
+    await gallery.close()
+    assert(document.activeElement === host, 'A disabled shadow trigger prevented focus returning to its host')
+
+    const component = host.shadowRoot.appendChild(document.createElement('div'))
+    const shadow = component.attachShadow({ mode: 'open', delegatesFocus: true })
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('tabindex', '0')
+    shadow.append(svg)
+    svg.focus()
+    await gallery.open()
+    await gallery.close()
+    assert(shadow.activeElement === svg, 'Closing the gallery lost the SVG trigger')
+
+    await gallery.open()
+    const replacement = document.createElement('button')
+    svg.replaceWith(replacement)
+    await gallery.close()
+    assert(replacement.matches(':focus'), 'The shadow host did not delegate focus to the replacement')
+
+    await gallery.open()
+    const frame = host.shadowRoot.appendChild(document.createElement('iframe'))
+    frame.contentDocument.body.append(replacement)
+    const local = shadow.appendChild(document.createElement('button'))
+    await gallery.close()
+    assert(local.matches(':focus'), 'Focus followed an adopted trigger into a different document')
+  } finally {
+    nested.destroy()
+    gallery.destroy()
+    host.remove()
+  }
+}
+
 async function exerciseInterruptedInitialFocus(action) {
   const trigger = document.querySelector('#focus-origin')
   const scrolling = () => getComputedStyle(document.documentElement).overflow
@@ -611,6 +671,7 @@ async function run() {
     'focus trap moved outside the dialog instead of wrapping to Close')
   fixedFocus.destroy()
 
+  await exerciseShadowFocusReturn()
   await exerciseInterruptedInitialFocus('close')
   await exerciseInterruptedInitialFocus('destroy')
   await exerciseFailedCloseReporting()
