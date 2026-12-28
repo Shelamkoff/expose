@@ -372,3 +372,30 @@ test('a late navigation rejection cannot stop a restarted autoplay session', asy
   } finally { player.destroy() }
   assert.equal(callbacks.size, 0)
 })
+
+test('destroy cannot leave autoplay running when a stop observer calls start', () => {
+  const timers = new Set()
+  const clock = {
+    setTimeout(callback) { timers.add(callback); return callback },
+    clearTimeout(callback) { timers.delete(callback) },
+  }
+  const autoplay = createAutoplay()
+  const events = []
+  autoplay.install({
+    options: { loop: true, ownerDocument: { defaultView: clock } },
+    isOpen: () => true,
+    getSlideCount: () => 2,
+    getIndex: () => 0,
+    on() { return () => {} },
+    emit(name) {
+      events.push(name)
+      if (name === 'autoplay:stop') autoplay.start()
+    },
+    toolbar: { add() {}, remove() {}, setToggleState() {} },
+  })
+  autoplay.start()
+  autoplay.destroy()
+  assert.equal(autoplay.isActive(), false)
+  assert.equal(timers.size, 0)
+  assert.deepEqual(events, ['autoplay:start', 'autoplay:stop'])
+})

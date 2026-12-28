@@ -20,6 +20,7 @@ export function createAutoplay(options = {}) {
   let timer = null
   let timerHost = globalThis
   let active = false
+  let destroying = false
   let session = 0
   /** @type {HTMLElement | null} */
   let bar = null
@@ -63,6 +64,7 @@ export function createAutoplay(options = {}) {
   }
 
   function start() {
+    if (destroying) return false
     if (!ctx?.isOpen() || isAtEnd(ctx)) {
       stop()
       return false
@@ -182,13 +184,25 @@ export function createAutoplay(options = {}) {
     },
 
     destroy() {
-      stop()
-      unsubs.forEach(fn => fn())
-      unsubs = []
-      bar?.remove()
-      bar = null
-      ctx?.toolbar.remove('autoplay')
-      ctx = null
+      if (!ctx || destroying) return
+      // stop() dispatches synchronously. An observer must not reopen this
+      // installation while its timer, toolbar and listeners are retiring.
+      destroying = true
+      try {
+        try {
+          stop()
+        } finally {
+          unsubs.forEach(fn => fn())
+          unsubs = []
+          bar?.remove()
+          bar = null
+          ctx.toolbar.remove('autoplay')
+        }
+      } finally {
+        ctx = null
+        timerHost = globalThis
+        destroying = false
+      }
     },
 
     start,
