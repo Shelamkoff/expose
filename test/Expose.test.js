@@ -1116,3 +1116,41 @@ test('native media controls keep their seek and fullscreen keys inside the galle
     assert.equal(gallery.getIndex(), 1)
   } finally { gallery.destroy() }
 }))
+
+test('a failing slide and logger cannot strand other slides or the modal on close', async t => withDOM(async ({ document }) => {
+  const cleaned = []
+  const gallery = new Expose([0, 1].map(index => ({
+    src: () => ({
+      element: document.createElement('article'),
+      destroy() {
+        cleaned.push(index)
+        if (!index) throw new Error('renderer failed')
+      },
+    }),
+  })), { animation: 'none', preload: 1 })
+  t.mock.method(console, 'error', () => { throw new Error('logger failed') })
+  try {
+    await gallery.open()
+    await gallery.close()
+    assert.deepEqual(cleaned, [0, 1])
+    assert.equal(gallery.isOpen(), false)
+    assert.equal(document.querySelector('.expose'), null)
+  } finally { gallery.destroy() }
+}))
+
+test('async cleanup diagnostics cannot leak a second rejection', async t => withDOM(async ({ document }) => {
+  const logger = t.mock.method(console, 'error', async () => { throw new Error('offline') })
+  const gallery = new Expose([{
+    src: () => ({
+      element: document.createElement('article'),
+      async destroy() { throw new Error('teardown failed') },
+    }),
+  }], { animation: 'none' })
+  try {
+    await gallery.open()
+    await gallery.close()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(logger.mock.callCount(), 1)
+    assert.equal(gallery.isOpen(), false)
+  } finally { gallery.destroy() }
+}))

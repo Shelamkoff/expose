@@ -24,10 +24,15 @@ function isHtmlElement(element) {
 
 function reportError(report, error) {
   try {
-    report(error)
+    const result = report(error)
+    if (result !== undefined) void Promise.resolve(result).catch(() => {})
   } catch {
     // A host logger must not interrupt lifecycle recovery.
   }
+}
+
+function reportSlideCleanup(error) {
+  reportError(failure => console.error('Expose: slide cleanup failed', failure), error)
 }
 
 function destroyPlugin(plugin, onError) {
@@ -1107,12 +1112,10 @@ export class Expose {
     try {
       const pending = entry.cleanup?.()
       if (pending && typeof pending.then === 'function') {
-        void Promise.resolve(pending).catch(error => {
-          console.error('Expose: slide cleanup failed', error)
-        })
+        void Promise.resolve(pending).catch(reportSlideCleanup)
       }
     } catch (error) {
-      console.error('Expose: slide cleanup failed', error)
+      reportSlideCleanup(error)
     } finally {
       entry.el.remove()
     }
