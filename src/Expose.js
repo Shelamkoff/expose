@@ -134,6 +134,15 @@ function validateSlide(slide) {
   throw new TypeError('Expose: slide source must be a URL, source object, or render function')
 }
 
+// Native controls and embedded widgets own their keys and touch gestures.
+function isControlEvent(event) {
+  const path = event.composedPath?.() ?? [event.target]
+  return path.some(node => ((node?.tagName === 'VIDEO' || node?.tagName === 'AUDIO') && node.controls)
+    || node?.isContentEditable || node?.matches?.(
+      'input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"], [role="slider"], [role="spinbutton"], [role="combobox"], [role="listbox"]',
+    ))
+}
+
 /**
  * ExposeJS — Lightweight, plugin-based lightbox gallery.
  * Core handles: lifecycle, navigation, slides, DOM skeleton, toolbar, events.
@@ -217,7 +226,7 @@ export class Expose {
   #domController = null
 
   /* ── Touch/swipe state ── */
-  /** @type {{ x: number, y: number, time: number } | null} */
+  /** @type {{ x: number, y: number, time: number, id: number } | null} */
   #touchStart = null
 
   /** @type {boolean} */
@@ -914,11 +923,7 @@ export class Expose {
       // Inputs and application editors own their keyboard interactions,
       // including elements nested within a shadow root.
       if (e.ctrlKey || e.altKey || e.metaKey) return
-      const path = e.composedPath?.() ?? [e.target]
-      if (path.some(node => (node?.tagName === 'VIDEO' || node?.tagName === 'AUDIO') && node.controls)) return
-      if (path.some(node => node?.isContentEditable || node?.matches?.(
-        'input, textarea, select, [contenteditable], [role="textbox"], [role="slider"], [role="spinbutton"], [role="combobox"], [role="listbox"]',
-      ))) return
+      if (isControlEvent(e)) return
 
       switch (e.key) {
         case 'ArrowLeft':
@@ -1393,18 +1398,19 @@ export class Expose {
   /* ── Touch/swipe ── */
 
   #onTouchStart = (e) => {
-    if (e.touches.length !== 1 || this.#swipeBlocks.size > 0) {
+    if (e.defaultPrevented || e.touches.length !== 1 || this.#swipeBlocks.size > 0 || isControlEvent(e)) {
       this.#touchStart = null
       this.#swiping = false
       return
     }
     const t = e.touches[0]
-    this.#touchStart = { x: t.clientX, y: t.clientY, time: Date.now() }
+    this.#touchStart = { x: t.clientX, y: t.clientY, time: Date.now(), id: t.identifier }
     this.#swiping = false
   }
 
   #onTouchMove = (e) => {
-    if (e.touches.length !== 1 || this.#swipeBlocks.size > 0) {
+    if (e.defaultPrevented || e.touches.length !== 1 || this.#swipeBlocks.size > 0
+      || e.touches[0].identifier !== this.#touchStart?.id) {
       this.#touchStart = null
       this.#swiping = false
       return
@@ -1420,12 +1426,12 @@ export class Expose {
   }
 
   #onTouchEnd = (e) => {
-    if (!this.#touchStart || !this.#swiping || this.#swipeBlocks.size > 0) {
+    if (e.defaultPrevented || !this.#touchStart || !this.#swiping || this.#swipeBlocks.size > 0) {
       this.#touchStart = null
       this.#swiping = false
       return
     }
-    const t = e.changedTouches[0]
+    const t = Array.from(e.changedTouches).find(touch => touch.identifier === this.#touchStart?.id)
     if (!t) {
       this.#touchStart = null
       this.#swiping = false

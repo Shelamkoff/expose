@@ -535,6 +535,37 @@ async function run() {
     assert(!key.defaultPrevented && editorGallery.getIndex() === 0, `gallery intercepted arrow in ${role}`)
   }
 
+  // Swiping a nested slider or a gesture already claimed by the slide
+  // must not advance the surrounding gallery.
+  const swipe = (target, cancelAt, endId = 1) => {
+    const fire = (type, x, id = 1) => {
+      const touch = { identifier: id, clientX: x, clientY: 10 }
+      const event = new Event(type, { bubbles: true, cancelable: true, composed: true })
+      Object.assign(event, { touches: type === 'touchend' ? [] : [touch], changedTouches: [touch] })
+      if (type === cancelAt) event.preventDefault()
+      target.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    fire('touchstart', 100)
+    const blocked = fire('touchmove', 10)
+    fire('touchend', 10, endId)
+    return blocked
+  }
+  widget.setAttribute('role', 'slider')
+  for (const control of [thumb, document.querySelector('#expose-test-input')]) {
+    assert(!swipe(control), 'gallery prevented a nested control from receiving a touch drag')
+    await Promise.resolve()
+    assert(editorGallery.getIndex() === 0, 'swiping a control navigated the gallery')
+  }
+  for (const phase of ['touchstart', 'touchmove', 'touchend']) {
+    swipe(widget.parentElement, phase)
+    await Promise.resolve()
+    assert(editorGallery.getIndex() === 0, 'gallery ignored a consumed ' + phase)
+  }
+  swipe(widget.parentElement, null, 2)
+  await Promise.resolve()
+  assert(editorGallery.getIndex() === 0, 'an unrelated contact completed the swipe')
+
   editorGallery.isOpen() && document.querySelector('.expose').focus()
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', ctrlKey: true, bubbles: true }))
   assert(editorGallery.getIndex() === 0, 'modified arrow shortcut unexpectedly navigated')
