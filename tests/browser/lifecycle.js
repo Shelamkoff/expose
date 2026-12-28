@@ -528,7 +528,7 @@ async function run() {
   widget.append(thumb)
   document.querySelector('#expose-test-input').parentElement.append(widget)
   widget.focus()
-  for (const role of ['slider', 'spinbutton', 'combobox', 'listbox']) {
+  for (const role of ['slider', 'spinbutton', 'combobox', 'listbox', 'searchbox textbox']) {
     widget.setAttribute('role', role)
     const key = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
     thumb.dispatchEvent(key)
@@ -551,12 +551,15 @@ async function run() {
     fire('touchend', 10, endId)
     return blocked
   }
-  widget.setAttribute('role', 'slider')
-  for (const control of [thumb, document.querySelector('#expose-test-input')]) {
-    assert(!swipe(control), 'gallery prevented a nested control from receiving a touch drag')
+  for (const role of ['slider', 'searchbox textbox']) {
+    widget.setAttribute('role', role)
+    assert(!swipe(thumb), 'gallery intercepted swipe in ' + role)
     await Promise.resolve()
-    assert(editorGallery.getIndex() === 0, 'swiping a control navigated the gallery')
+    assert(editorGallery.getIndex() === 0, 'swiping ' + role + ' navigated the gallery')
   }
+  assert(!swipe(document.querySelector('#expose-test-input')), 'gallery prevented a touch drag in an input')
+  await Promise.resolve()
+  assert(editorGallery.getIndex() === 0, 'swiping an input navigated the gallery')
   for (const phase of ['touchstart', 'touchmove', 'touchend']) {
     swipe(widget.parentElement, phase)
     await Promise.resolve()

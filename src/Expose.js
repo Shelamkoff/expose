@@ -139,7 +139,7 @@ function isControlEvent(event) {
   const path = event.composedPath?.() ?? [event.target]
   return path.some(node => ((node?.tagName === 'VIDEO' || node?.tagName === 'AUDIO') && node.controls)
     || node?.isContentEditable || node?.matches?.(
-      'input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"], [role="slider"], [role="spinbutton"], [role="combobox"], [role="listbox"]',
+      'input, textarea, select, [contenteditable], [role~="textbox" i], [role~="searchbox" i], [role~="slider" i], [role~="spinbutton" i], [role~="combobox" i], [role~="listbox" i]',
     ))
 }
 
@@ -1399,9 +1399,7 @@ export class Expose {
 
   #onTouchStart = (e) => {
     if (e.defaultPrevented || e.touches.length !== 1 || this.#swipeBlocks.size > 0 || isControlEvent(e)) {
-      this.#touchStart = null
-      this.#swiping = false
-      return
+      return this.#onTouchCancel()
     }
     const t = e.touches[0]
     this.#touchStart = { x: t.clientX, y: t.clientY, time: Date.now(), id: t.identifier }
@@ -1411,9 +1409,7 @@ export class Expose {
   #onTouchMove = (e) => {
     if (e.defaultPrevented || e.touches.length !== 1 || this.#swipeBlocks.size > 0
       || e.touches[0].identifier !== this.#touchStart?.id) {
-      this.#touchStart = null
-      this.#swiping = false
-      return
+      return this.#onTouchCancel()
     }
     if (!this.#touchStart) return
     const t = e.touches[0]
@@ -1427,20 +1423,15 @@ export class Expose {
 
   #onTouchEnd = (e) => {
     if (e.defaultPrevented || !this.#touchStart || !this.#swiping || this.#swipeBlocks.size > 0) {
-      this.#touchStart = null
-      this.#swiping = false
-      return
+      return this.#onTouchCancel()
     }
     const t = Array.from(e.changedTouches).find(touch => touch.identifier === this.#touchStart?.id)
     if (!t) {
-      this.#touchStart = null
-      this.#swiping = false
-      return
+      return this.#onTouchCancel()
     }
     const dx = t.clientX - this.#touchStart.x
     const elapsed = Date.now() - this.#touchStart.time
-    this.#touchStart = null
-    this.#swiping = false
+    this.#onTouchCancel()
     if (Math.abs(dx) >= 50 || (Math.abs(dx) > 30 && elapsed < 300)) {
       if (dx < 0) this.next(); else this.prev()
     }
