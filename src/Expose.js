@@ -916,10 +916,9 @@ export class Expose {
       if (e.ctrlKey || e.altKey || e.metaKey) return
       const path = e.composedPath?.() ?? [e.target]
       if (path.some(node => (node?.tagName === 'VIDEO' || node?.tagName === 'AUDIO') && node.controls)) return
-      const target = path[0] ?? e.target
-      if (target?.isContentEditable || target?.closest?.(
-        'input, textarea, select, [contenteditable], [role="textbox"]',
-      )) return
+      if (path.some(node => node?.isContentEditable || node?.matches?.(
+        'input, textarea, select, [contenteditable], [role="textbox"], [role="slider"], [role="spinbutton"], [role="combobox"], [role="listbox"]',
+      ))) return
 
       switch (e.key) {
         case 'ArrowLeft':

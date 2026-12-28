@@ -522,6 +522,19 @@ async function run() {
     assert(editorGallery.getIndex() === 0, `gallery navigated while editing ${selector}`)
     assert(fullscreenToggles === 0, `gallery intercepted text input in ${selector}`)
   }
+  const widget = document.createElement('div')
+  widget.tabIndex = 0
+  const thumb = document.createElement('span')
+  widget.append(thumb)
+  document.querySelector('#expose-test-input').parentElement.append(widget)
+  widget.focus()
+  for (const role of ['slider', 'spinbutton', 'combobox', 'listbox']) {
+    widget.setAttribute('role', role)
+    const key = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+    thumb.dispatchEvent(key)
+    assert(!key.defaultPrevented && editorGallery.getIndex() === 0, `gallery intercepted arrow in ${role}`)
+  }
+
   editorGallery.isOpen() && document.querySelector('.expose').focus()
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', ctrlKey: true, bubbles: true }))
   assert(editorGallery.getIndex() === 0, 'modified arrow shortcut unexpectedly navigated')
