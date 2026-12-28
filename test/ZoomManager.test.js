@@ -101,3 +101,75 @@ test('a zoomMin above one still permits panning and owns horizontal gestures', (
     assert.equal(claims.at(-1), false)
   }
 })
+
+test('lost capture ends the pinch even if pointerup goes to another control', () => {
+  const container = new FakeContainer()
+  const claims = []
+  const manager = new ZoomManager({ emit() {}, setSwipeBlocked: blocked => claims.push(blocked) }, {})
+  try {
+    manager.attach(container)
+    container.dispatch('pointerdown', { pointerId: 1, clientX: 10 })
+    container.dispatch('pointerdown', { pointerId: 2, clientX: 20 })
+    container.dispatch('lostpointercapture', { pointerId: 2, target: container.image })
+    assert.equal(claims.at(-1), true, 'ignore capture lost by a descendant')
+    container.captures.delete(2)
+    container.dispatch('lostpointercapture', { pointerId: 2, target: container })
+    assert.equal(claims.at(-1), false)
+    container.dispatch('pointermove', { pointerId: 1, clientX: 70 })
+    assert.equal(manager.getScale(), 1)
+  } finally { manager.destroy() }
+  assert.equal(container.handlers.size, 0)
+})
+
+test('a pointer that already ended before capture cannot become a phantom pinch', () => {
+  const container = new FakeContainer()
+  const manager = new ZoomManager({ emit() {} }, {})
+  try {
+    manager.attach(container)
+    container.setPointerCapture = id => {
+      if (id === 1) throw new DOMException('Inactive pointer', 'NotFoundError')
+      container.captures.add(id)
+    }
+    container.dispatch('pointerdown', { pointerId: 1, clientX: 10 })
+    container.dispatch('pointerdown', { pointerId: 2, clientX: 20 })
+    container.dispatch('pointermove', { pointerId: 2, clientX: 40 })
+    assert.equal(manager.getScale(), 1)
+    container.dispatch('pointerdown', { pointerId: 3, clientX: 50 })
+    container.dispatch('pointermove', { pointerId: 3, clientX: 60 })
+    assert.equal(manager.getScale(), 2)
+  } finally { manager.destroy() }
+})
+
+test('a change of fingers rebases pinch distance without a jump in scale', () => {
+  const container = new FakeContainer()
+  const manager = new ZoomManager({ emit() {} }, {})
+  try {
+    manager.attach(container)
+    container.dispatch('pointerdown', { pointerId: 1, clientX: 10 })
+    container.dispatch('pointerdown', { pointerId: 2, clientX: 20 })
+    container.dispatch('pointermove', { pointerId: 2, clientX: 30 })
+    assert.equal(manager.getScale(), 2)
+    container.dispatch('pointerdown', { pointerId: 3, clientX: 70 })
+    container.dispatch('pointercancel', { pointerId: 1 })
+    container.dispatch('pointermove', { pointerId: 3, clientX: 70 })
+    assert.equal(manager.getScale(), 2)
+    container.dispatch('pointermove', { pointerId: 3, clientX: 90 })
+    assert.equal(manager.getScale(), 3)
+  } finally { manager.destroy() }
+})
+
+test('coincident starting points own the gesture before the first non-zero distance', () => {
+  const container = new FakeContainer()
+  const claims = []
+  const manager = new ZoomManager({ emit() {}, setSwipeBlocked: blocked => claims.push(blocked) }, {})
+  try {
+    manager.attach(container)
+    container.dispatch('pointerdown', { pointerId: 1, clientX: 10 })
+    container.dispatch('pointerdown', { pointerId: 2, clientX: 10 })
+    assert.equal(claims.at(-1), true)
+    container.dispatch('pointermove', { pointerId: 2, clientX: 20 })
+    assert.equal(manager.getScale(), 1)
+    container.dispatch('pointermove', { pointerId: 2, clientX: 30 })
+    assert.equal(manager.getScale(), 2)
+  } finally { manager.destroy() }
+})

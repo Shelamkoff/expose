@@ -1,4 +1,5 @@
 import { svgIcon } from '../toolbarIcons.js'
+import { exitOverlayFullscreen, releaseFullscreen } from '../fullscreen.js'
 const ICON = svgIcon([["path",{"d":"M8 3H5a2 2 0 00-2 2v3m18 0V5a2 2 0 00-2-2h-3m0 18h3a2 2 0 002-2v-3M3 16v3a2 2 0 002 2h3"}]], 20, false)
 
 /**
@@ -20,11 +21,13 @@ export function createFullscreen() {
 
     try {
       if (document.fullscreenElement === overlay) {
-        await document.exitFullscreen()
+        await exitOverlayFullscreen(document, overlay)
       } else {
         if (document.fullscreenElement) {
           await document.exitFullscreen()
           if (ctx !== owner || !owner.isOpen() || owner.getOverlay() !== overlay) return
+          // The browser may have handed fullscreen to another element while we waited.
+          if (document.fullscreenElement) return
         }
         await overlay.requestFullscreen()
       }
@@ -51,10 +54,7 @@ export function createFullscreen() {
         context.on('fullscreen:toggle', () => toggle()),
 
         context.on('close', () => {
-          const overlay = context.getOverlay()
-          if (overlay && document?.fullscreenElement === overlay) {
-            document.exitFullscreen().catch(() => {})
-          }
+          releaseFullscreen(document, context.getOverlay())
         }),
       )
 

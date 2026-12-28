@@ -2,6 +2,7 @@ import { EventBus } from '@shelamkoff/event-bus'
 import { SlideRenderer } from './SlideRenderer.js'
 import { AnimationManager } from './AnimationManager.js'
 import { Toolbar } from './Toolbar.js'
+import { releaseFullscreen } from './fullscreen.js'
 import { isToolbarIcon, setToolbarIcon, svgIcon } from './toolbarIcons.js'
 import { lockBodyScroll, unlockBodyScroll, resolveType } from './utils.js'
 
@@ -983,9 +984,7 @@ export class Expose {
 
     this.#clearSlideElements()
 
-    if (document.fullscreenElement === this.#overlay) {
-      document.exitFullscreen().catch(() => {})
-    }
+    releaseFullscreen(document, this.#overlay)
 
     this.#overlay?.remove()
     this.#overlay = null

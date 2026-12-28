@@ -1154,3 +1154,62 @@ test('async cleanup diagnostics cannot leak a second rejection', async t => with
     assert.equal(gallery.isOpen(), false)
   } finally { gallery.destroy() }
 }))
+
+test('a fullscreen handoff cannot take fullscreen back from a newer owner', async () => withDOM(async ({ document }) => {
+  const fullscreen = createFullscreen()
+  const gallery = new Expose(slides(1), { animation: 'none', plugins: [fullscreen] })
+  try {
+    await gallery.open()
+    const overlay = document.querySelector('.expose')
+    const replacement = document.createElement('video')
+    overlay.requestFullscreen = async () => { document.fullscreenElement = overlay }
+    document.fullscreenElement = document.createElement('video')
+    let finish
+    document.exitFullscreen = () => new Promise(resolve => { finish = resolve })
+    const pending = fullscreen.toggle()
+    document.fullscreenElement = replacement
+    finish()
+    await pending
+    assert.equal(document.fullscreenElement, replacement)
+  } finally { gallery.destroy() }
+}))
+
+test('a synchronous fullscreen exit failure cannot strand an open dialog', async () => withDOM(async ({ document, button }) => {
+  const gallery = new Expose(slides(1), { animation: 'none' })
+  try {
+    await gallery.open()
+    document.fullscreenElement = document.querySelector('.expose')
+    document.exitFullscreen = () => { throw new Error('document is not active') }
+    await gallery.close()
+    assert.equal(gallery.isOpen(), false)
+    assert.equal(document.querySelector('.expose'), null)
+    assert.equal(document.activeElement, button)
+    document.fullscreenElement = null
+    await gallery.open()
+    assert.equal(document.querySelectorAll('.expose').length, 1)
+  } finally { gallery.destroy() }
+}))
+
+test('close and DOM teardown share a pending fullscreen exit', async () => withDOM(async ({ document }) => {
+  const gallery = new Expose(slides(1), { animation: 'none', plugins: [createFullscreen()] })
+  let finish
+  const exiting = new Promise(resolve => { finish = resolve })
+  try {
+    await gallery.open()
+    document.fullscreenElement = document.querySelector('.expose')
+    let exits = 0
+    document.exitFullscreen = () => { exits++; return exiting }
+    await gallery.close()
+    assert.equal(exits, 1)
+    assert.equal(document.querySelector('.expose'), null)
+    document.fullscreenElement = null
+    finish()
+    await gallery.open()
+    document.fullscreenElement = document.querySelector('.expose')
+    gallery.destroy()
+    assert.equal(exits, 2)
+  } finally {
+    finish()
+    gallery.destroy()
+  }
+}))
