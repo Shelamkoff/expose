@@ -174,8 +174,9 @@ export class ZoomManager {
    * @param {number} newScale
    * @param {number} [originX] — viewport X of zoom origin
    * @param {number} [originY] — viewport Y of zoom origin
+   * @param {boolean} [fromPinch]
    */
-  #setScale(newScale, originX, originY) {
+  #setScale(newScale, originX, originY, fromPinch = false) {
     const prev = this.#scale
     this.#scale = clamp(newScale, this.#minScale, this.#maxScale)
 
@@ -200,7 +201,9 @@ export class ZoomManager {
 
     this.#clampTranslation()
     this.#applyTransform()
-    this.#syncSwipeOwnership()
+    // Rebase external zoom commands, preserving the original span during a pinch.
+    if (!fromPinch && this.#pointers.size) this.#rebaseGesture()
+    else this.#syncSwipeOwnership()
     this.#emitter.emit('zoom:change', { scale: this.#scale })
   }
 
@@ -229,7 +232,7 @@ export class ZoomManager {
   /* ── Wheel zoom ── */
   /** @param {WheelEvent} e */
   #handleWheel(e) {
-    if (!this.#target) return
+    if (!this.#target || e.defaultPrevented || !Number.isFinite(e.deltaY) || e.deltaY === 0) return
     e.preventDefault()
 
     const delta = -Math.sign(e.deltaY) * this.#step
@@ -274,7 +277,7 @@ export class ZoomManager {
       const cx = (p1.clientX + p2.clientX) / 2
       const cy = (p1.clientY + p2.clientY) / 2
 
-      this.#setScale(this.#pinchStartScale * ratio, cx, cy)
+      this.#setScale(this.#pinchStartScale * ratio, cx, cy, true)
     } else if (this.#isPanning && this.#pointers.size === 1) {
       // Pan
       this.#translateX = this.#panStartTX + (e.clientX - this.#panStartX)

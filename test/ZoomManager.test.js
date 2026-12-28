@@ -173,3 +173,53 @@ test('coincident starting points own the gesture before the first non-zero dista
     assert.equal(manager.getScale(), 2)
   } finally { manager.destroy() }
 })
+
+test('a captured pan continues from the latest wheel anchor', () => {
+  const container = new FakeContainer()
+  const manager = new ZoomManager({ emit() {} }, { zoomMin: 1, zoomMax: 4, zoomStep: 1 })
+  manager.attach(container)
+  try {
+    manager.zoomIn()
+    container.dispatch('pointerdown', { clientX: 80 })
+    container.dispatch('pointermove', { clientX: 90 })
+    container.dispatch('wheel', { clientX: 90, deltaY: -100 })
+    assert.match(container.image.style.transform, /translate3d\(-5px, 0px, 0\) scale\(3\)/)
+    container.dispatch('pointermove', { clientX: 95 })
+    assert.match(container.image.style.transform, /translate3d\(0px, 0px, 0\) scale\(3\)/)
+  } finally { manager.destroy() }
+})
+
+test('horizontal scrolling and a wheel gesture cancelled by the host leave zoom alone', () => {
+  const container = new FakeContainer()
+  const manager = new ZoomManager({ emit() {} }, {})
+  manager.attach(container)
+  try {
+    let calls = 0
+    const preventDefault = () => { calls++ }
+    container.dispatch('wheel', { deltaX: 100, deltaY: 0, preventDefault })
+    container.dispatch('wheel', { deltaY: -120, defaultPrevented: true, preventDefault })
+    assert.equal(manager.getScale(), 1)
+    assert.equal(calls, 0)
+    container.dispatch('wheel', { deltaY: -120, preventDefault })
+    assert.equal(manager.getScale(), 1.5)
+    assert.equal(calls, 1)
+  } finally { manager.destroy() }
+})
+
+test('a toolbar command during a pinch becomes the new scale for the same pair', () => {
+  const container = new FakeContainer()
+  const manager = new ZoomManager({ emit() {} }, { zoomMax: 5, zoomStep: 1 })
+  manager.attach(container)
+  try {
+    container.dispatch('pointerdown', { pointerId: 1, clientX: 10 })
+    container.dispatch('pointerdown', { pointerId: 2, clientX: 20 })
+    container.dispatch('pointermove', { pointerId: 2, clientX: 30 })
+    assert.equal(manager.getScale(), 2)
+    manager.zoomIn()
+    assert.equal(manager.getScale(), 3)
+    container.dispatch('pointermove', { pointerId: 2, clientX: 30 })
+    assert.equal(manager.getScale(), 3)
+    container.dispatch('pointermove', { pointerId: 2, clientX: 40 })
+    assert.equal(manager.getScale(), 4.5)
+  } finally { manager.destroy() }
+})
