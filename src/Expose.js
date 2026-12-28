@@ -908,7 +908,9 @@ export class Expose {
       // Inputs and application editors own their keyboard interactions,
       // including elements nested within a shadow root.
       if (e.ctrlKey || e.altKey || e.metaKey) return
-      const target = e.composedPath?.()[0] ?? e.target
+      const path = e.composedPath?.() ?? [e.target]
+      if (path.some(node => (node?.tagName === 'VIDEO' || node?.tagName === 'AUDIO') && node.controls)) return
+      const target = path[0] ?? e.target
       if (target?.isContentEditable || target?.closest?.(
         'input, textarea, select, [contenteditable], [role="textbox"]',
       )) return

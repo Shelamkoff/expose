@@ -1093,3 +1093,26 @@ test('built-in transitions keep the destination visible and remove temporary ima
     })
   }
 }))
+
+test('native media controls keep their seek and fullscreen keys inside the gallery', async () => withDOM(async ({ document }) => {
+  const events = new EventTarget()
+  document.addEventListener = events.addEventListener.bind(events)
+  document.removeEventListener = events.removeEventListener.bind(events)
+  const gallery = new Expose(slides(2), { animation: 'none' })
+  const keydown = (key, path) => events.dispatchEvent(Object.assign(
+    new Event('keydown', { cancelable: true }), { key, composedPath: () => path },
+  ))
+  try {
+    await gallery.open()
+    for (const tag of ['video', 'audio']) {
+      const media = document.createElement(tag)
+      media.controls = true
+      assert.equal(keydown('ArrowRight', [media]), true)
+      assert.equal(keydown('f', [document.createElement('span'), media]), true)
+    }
+    assert.equal(gallery.getIndex(), 0)
+    assert.equal(keydown('ArrowRight', [document.createElement('div')]), false)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(gallery.getIndex(), 1)
+  } finally { gallery.destroy() }
+}))

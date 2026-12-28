@@ -335,3 +335,40 @@ test('plugin cleanup continues if the application error reporter throws', t => {
   assert.equal(detached, true)
   assert.doesNotThrow(() => successor.use(reusable))
 })
+
+test('a late navigation rejection cannot stop a restarted autoplay session', async () => {
+  const callbacks = new Map()
+  let sequence = 0
+  const clock = {
+    setTimeout(callback) { callbacks.set(++sequence, callback); return sequence },
+    clearTimeout(id) { callbacks.delete(id) },
+  }
+  let rejectNavigation
+  const pending = new Promise((_, reject) => { rejectNavigation = reject })
+  const player = createAutoplay()
+  const events = []
+  player.install({
+    options: { loop: true, ownerDocument: { defaultView: clock } },
+    isOpen: () => true,
+    getSlideCount: () => 2,
+    getIndex: () => 0,
+    next: () => pending,
+    emit: name => events.push(name),
+    on() { return () => {} },
+    toolbar: { add() {}, remove() {}, setToggleState() {} },
+  })
+  try {
+    player.start()
+    const first = callbacks.get(1)
+    callbacks.delete(1)
+    const navigation = first()
+    player.stop()
+    player.start()
+    rejectNavigation(new Error('previous session interrupted'))
+    await navigation
+    assert.equal(player.isActive(), true)
+    assert.deepEqual([...callbacks.keys()], [2])
+    assert.deepEqual(events, ['autoplay:start', 'autoplay:stop', 'autoplay:start'])
+  } finally { player.destroy() }
+  assert.equal(callbacks.size, 0)
+})

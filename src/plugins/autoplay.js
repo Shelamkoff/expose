@@ -20,6 +20,7 @@ export function createAutoplay(options = {}) {
   let timer = null
   let timerHost = globalThis
   let active = false
+  let session = 0
   /** @type {HTMLElement | null} */
   let bar = null
 
@@ -68,6 +69,7 @@ export function createAutoplay(options = {}) {
     }
     if (active) return true
     active = true
+    session++
     const c = ctx
     schedule(c)
     c.toolbar.setToggleState('autoplay', true)
@@ -82,6 +84,7 @@ export function createAutoplay(options = {}) {
       return false
     }
     active = false
+    session++
     if (timer !== null) {
       timerHost.clearTimeout(timer)
       timer = null
@@ -102,7 +105,9 @@ export function createAutoplay(options = {}) {
     if (timer !== null) timerHost.clearTimeout(timer)
     if (!active) return
     timerHost = context.getOverlay?.()?.ownerDocument?.defaultView ?? context.options?.ownerDocument?.defaultView ?? globalThis
+    const scheduledSession = session
     timer = timerHost.setTimeout(async () => {
+      if (session !== scheduledSession) return
       timer = null
       if (!active || !context.isOpen()) return
       if (isAtEnd(context)) {
@@ -112,11 +117,13 @@ export function createAutoplay(options = {}) {
       try {
         await context.next()
       } catch (error) {
+        // Navigation can settle after a stop, close or restart.
+        if (session !== scheduledSession) return
         stop()
         console.error('Expose: autoplay navigation failed', error)
         return
       }
-      if (active && !timer) schedule(context)
+      if (session === scheduledSession && active && timer === null) schedule(context)
     }, interval)
   }
 
