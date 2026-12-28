@@ -17,6 +17,7 @@ export function createFullscreen() {
     if (!owner?.isOpen()) return
     const overlay = owner.getOverlay()
     if (!overlay) return
+    const ownsOverlay = () => ctx === owner && owner.isOpen() && owner.getOverlay() === overlay
     const document = overlay.ownerDocument ?? globalThis.document
 
     try {
@@ -25,11 +26,16 @@ export function createFullscreen() {
       } else {
         if (document.fullscreenElement) {
           await document.exitFullscreen()
-          if (ctx !== owner || !owner.isOpen() || owner.getOverlay() !== overlay) return
+          if (!ownsOverlay()) return
           // The browser may have handed fullscreen to another element while we waited.
           if (document.fullscreenElement) return
         }
         await overlay.requestFullscreen()
+        // Close or destruction may have run before the browser granted
+        // fullscreen. Never exit a replacement overlay's fullscreen session.
+        if (!ownsOverlay()) {
+          await exitOverlayFullscreen(document, overlay)
+        }
       }
     } catch (error) {
       console.error('Expose: fullscreen request failed', error)

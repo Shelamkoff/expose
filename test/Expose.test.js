@@ -1213,3 +1213,27 @@ test('close and DOM teardown share a pending fullscreen exit', async () => withD
     gallery.destroy()
   }
 }))
+
+test('a late fullscreen grant releases only the overlay that requested it', async () => withDOM(async ({ document }) => {
+  const fullscreen = createFullscreen()
+  const gallery = new Expose(slides(1), { animation: 'none', plugins: [fullscreen] })
+  try {
+    let exits = 0
+    document.exitFullscreen = async () => { exits++; document.fullscreenElement = null }
+    await gallery.open()
+    for (const replaced of [false, true]) {
+      const old = document.querySelector('.expose')
+      let grant
+      old.requestFullscreen = () => new Promise(resolve => { grant = resolve })
+      const pending = fullscreen.toggle()
+      await gallery.close()
+      await gallery.open()
+      const current = document.querySelector('.expose')
+      document.fullscreenElement = replaced ? current : old
+      grant()
+      await pending
+      assert.equal(document.fullscreenElement, replaced ? current : null)
+      assert.equal(exits, 1)
+    }
+  } finally { gallery.destroy() }
+}))
