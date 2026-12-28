@@ -23,6 +23,7 @@ export function createAutoplay(options = {}) {
   let active = false
   let destroying = false
   let session = 0
+  let scheduleId = 0
   /** @type {HTMLElement | null} */
   let bar = null
 
@@ -104,8 +105,9 @@ export function createAutoplay(options = {}) {
 
   /** @param {import('../types').PluginContext} context */
   function schedule(context) {
-    // A slide change also supersedes any queued callback from the previous deadline.
-    const scheduledSession = ++session
+    // A slide change replaces the timer without ending pending navigation.
+    const scheduledSession = session
+    const id = ++scheduleId
     if (timer !== null) timerHost.clearTimeout(timer)
     if (!active) return
     timerHost = context.getOverlay?.()?.ownerDocument?.defaultView ?? context.options?.ownerDocument?.defaultView ?? globalThis
@@ -114,7 +116,7 @@ export function createAutoplay(options = {}) {
     const now = () => (timerHost.performance ?? globalThis.performance).now()
     const deadline = interval > MAX_DELAY ? now() + interval : null
     const advance = async () => {
-      if (session !== scheduledSession) return
+      if (session !== scheduledSession || id !== scheduleId) return
       if (deadline !== null) {
         const remaining = deadline - now()
         if (remaining > 0) {

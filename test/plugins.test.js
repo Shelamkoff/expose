@@ -538,3 +538,40 @@ test('a replaced autoplay timeout cannot advance or discard the current timer', 
   } finally { autoplay.destroy() }
   assert.equal(timers.size, 0)
 })
+
+test('rescheduling after a slide list change preserves navigation failures in this session', async t => {
+  const timers = new Set()
+  const handlers = new Map()
+  const clock = {
+    setTimeout(callback) { timers.add(callback); return callback },
+    clearTimeout(callback) { timers.delete(callback) },
+  }
+  const failure = new Error('navigation failed')
+  const report = t.mock.method(console, 'error', () => {})
+  let rejectNavigation
+  const pending = new Promise((_, reject) => { rejectNavigation = reject })
+  const autoplay = createAutoplay()
+  autoplay.install({
+    options: { loop: true, ownerDocument: { defaultView: clock } },
+    isOpen: () => true,
+    getSlideCount: () => 3,
+    getIndex: () => 0,
+    next: () => pending,
+    on(name, callback) { handlers.set(name, callback); return () => handlers.delete(name) },
+    emit() {},
+    toolbar: { add() {}, remove() {}, setToggleState() {} },
+  })
+  try {
+    autoplay.start()
+    const [advance] = timers
+    timers.delete(advance)
+    const navigation = advance()
+    handlers.get('slides:change')()
+    assert.equal(timers.size, 1)
+    rejectNavigation(failure)
+    await navigation
+    assert.equal(autoplay.isActive(), false)
+    assert.equal(timers.size, 0)
+    assert.deepEqual(report.mock.calls.map(call => call.arguments), [['Expose: autoplay navigation failed', failure]])
+  } finally { autoplay.destroy() }
+})
