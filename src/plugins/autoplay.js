@@ -1,4 +1,5 @@
 import { svgIcon } from '../toolbarIcons.js'
+const MAX_DELAY = 2_147_483_647
 const ICONS = {
   play: svgIcon([["path",{"d":"M7 4v16l13 -8l-13 -8"}]], 20, true),
   pause: svgIcon([["path",{"d":"M6 6a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v12a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1l0 -12"}],["path",{"d":"M14 6a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v12a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1l0 -12"}]], 20, true),
@@ -71,7 +72,6 @@ export function createAutoplay(options = {}) {
     }
     if (active) return true
     active = true
-    session++
     const c = ctx
     schedule(c)
     c.toolbar.setToggleState('autoplay', true)
@@ -104,12 +104,24 @@ export function createAutoplay(options = {}) {
 
   /** @param {import('../types').PluginContext} context */
   function schedule(context) {
+    // A slide change also supersedes any queued callback from the previous deadline.
+    const scheduledSession = ++session
     if (timer !== null) timerHost.clearTimeout(timer)
     if (!active) return
     timerHost = context.getOverlay?.()?.ownerDocument?.defaultView ?? context.options?.ownerDocument?.defaultView ?? globalThis
-    const scheduledSession = session
-    timer = timerHost.setTimeout(async () => {
+    // Native timers wrap longer intervals. Account for time spent in
+    // background tabs before scheduling the final part of the wait.
+    const now = () => (timerHost.performance ?? globalThis.performance).now()
+    const deadline = interval > MAX_DELAY ? now() + interval : null
+    const advance = async () => {
       if (session !== scheduledSession) return
+      if (deadline !== null) {
+        const remaining = deadline - now()
+        if (remaining > 0) {
+          timer = timerHost.setTimeout(advance, Math.min(remaining, MAX_DELAY))
+          return
+        }
+      }
       timer = null
       if (!active || !context.isOpen()) return
       if (isAtEnd(context)) {
@@ -126,7 +138,8 @@ export function createAutoplay(options = {}) {
         return
       }
       if (session === scheduledSession && active && timer === null) schedule(context)
-    }, interval)
+    }
+    timer = timerHost.setTimeout(advance, Math.min(interval, MAX_DELAY))
   }
 
   return {

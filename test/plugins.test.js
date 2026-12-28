@@ -467,3 +467,74 @@ test('closing a gallery cannot start another download through the abort listener
     assert.equal(signals[0].aborted, true)
   } finally { plugin.destroy() }
 })
+
+test('autoplay waits out long intervals without overflowing the native timer', async () => {
+  const max = 2_147_483_647
+  let time = 0
+  let advances = 0
+  const timers = new Map()
+  const clock = {
+    performance: { now: () => time },
+    setTimeout(callback, delay) { timers.set(callback, delay); return callback },
+    clearTimeout(callback) { timers.delete(callback) },
+  }
+  const autoplay = createAutoplay({ interval: max + 100 })
+  autoplay.install({
+    options: { loop: true, ownerDocument: { defaultView: clock } },
+    isOpen: () => true,
+    getSlideCount: () => 2,
+    getIndex: () => 0,
+    next: async () => { advances++ },
+    on() { return () => {} },
+    emit() {},
+    toolbar: { add() {}, remove() {}, setToggleState() {} },
+  })
+  async function wake(delay) {
+    const [callback] = timers.keys()
+    timers.delete(callback)
+    time += delay
+    await callback()
+  }
+  try {
+    autoplay.start()
+    assert.deepEqual([...timers.values()], [max])
+    await wake(max + 40)
+    assert.equal(advances, 0)
+    assert.deepEqual([...timers.values()], [60])
+    await wake(60)
+    assert.equal(advances, 1)
+    assert.deepEqual([...timers.values()], [max])
+  } finally { autoplay.destroy() }
+  assert.equal(timers.size, 0)
+})
+
+test('a replaced autoplay timeout cannot advance or discard the current timer', async () => {
+  const timers = new Set()
+  const handlers = new Map()
+  let advances = 0
+  const clock = {
+    setTimeout(callback) { timers.add(callback); return callback },
+    clearTimeout(callback) { timers.delete(callback) },
+  }
+  const autoplay = createAutoplay()
+  autoplay.install({
+    options: { loop: true, ownerDocument: { defaultView: clock } },
+    isOpen: () => true,
+    getSlideCount: () => 3,
+    getIndex: () => 0,
+    next: async () => { advances++ },
+    on(name, callback) { handlers.set(name, callback); return () => handlers.delete(name) },
+    emit() {},
+    toolbar: { add() {}, remove() {}, setToggleState() {} },
+  })
+  try {
+    autoplay.start()
+    const [stale] = timers
+    handlers.get('slide:change')()
+    const [current] = timers
+    await stale()
+    assert.equal(advances, 0)
+    assert.deepEqual([...timers], [current])
+  } finally { autoplay.destroy() }
+  assert.equal(timers.size, 0)
+})
