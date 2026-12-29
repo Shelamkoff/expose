@@ -253,6 +253,30 @@ test('looping preloads both wrapped sides and evicts only distant slides', async
   } finally { gallery.destroy() }
 }))
 
+test('a live custom renderer element cannot be moved into a second slide', async t => withDOM(async ({ document }) => {
+  const logged = t.mock.method(console, 'error', () => {})
+  const element = document.createElement('article')
+  let disposed = 0
+  const shared = { element, destroy() { disposed++ } }
+  const renderer = () => shared
+  const gallery = new Expose([{ src: renderer }, { src: renderer }], { animation: 'none', preload: 1 })
+  try {
+    await gallery.open(0)
+    const entries = document.querySelectorAll('.expose__slide')
+    assert.equal(entries[0].querySelector('article'), element)
+    assert.equal(entries[1].querySelector('.expose__slide-content--custom').textContent, 'Render error')
+    assert.equal(logged.mock.calls.length, 1)
+    assert.equal(disposed, 0)
+    await gallery.close()
+    assert.equal(disposed, 1)
+    gallery.setSlides([{ src: renderer }])
+    await gallery.open()
+    assert.equal(document.querySelector('article'), element)
+    await gallery.close()
+    assert.equal(disposed, 2)
+  } finally { gallery.destroy() }
+}))
+
 test('evicted custom renderers release their owned resources', async () => withDOM(async ({ document }) => {
   let destroyed = 0
   const custom = Array.from({ length: 9 }, () => ({

@@ -1,5 +1,7 @@
 import { resolveType, extractUrl, safeImageSrcset, safeMediaUrl } from './utils.js'
 
+const ownedCustomElements = new WeakSet()
+
 /**
  * Creates DOM elements for each slide type.
  * Handles image/video/iframe/render sources.
@@ -176,6 +178,7 @@ export class SlideRenderer {
       }
 
       let child
+      let destroy
       const isElement = value => {
         const view = value?.ownerDocument?.defaultView
         const Constructor = view?.HTMLElement ?? globalThis.HTMLElement
@@ -194,11 +197,26 @@ export class SlideRenderer {
         child = result
       } else if (isElement(result?.element)) {
         child = result.element
-        cleanup = typeof result.destroy === 'function' ? () => result.destroy() : undefined
+        destroy = typeof result.destroy === 'function' ? () => result.destroy() : undefined
       } else {
         throw new TypeError('Render function must return an HTMLElement or { element, destroy? }')
       }
 
+      // A shared live node cannot belong to two wrappers: appendChild would
+      // silently steal it from the first owner. Only the admitted owner may
+      // release the application resource.
+      if (ownedCustomElements.has(child)) throw new TypeError('Render function returned an already owned HTMLElement')
+      ownedCustomElements.add(child)
+      let released = false
+      cleanup = () => {
+        if (released) return
+        released = true
+        try {
+          return destroy?.()
+        } finally {
+          ownedCustomElements.delete(child)
+        }
+      }
       el.appendChild(child)
     } catch (e) {
       el.textContent = 'Render error'

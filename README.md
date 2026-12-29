@@ -163,7 +163,7 @@ const customSlide = {
 }
 ```
 
-A plain string is classified from its URL extension; use an explicit source object when the URL is ambiguous. The optional `preview` property is application metadata used in the online demo; the library uses `thumb` for the thumbnails plugin. A custom renderer may return an `HTMLElement` directly or `{ element, destroy }`. It must do so synchronously; Promise-returning renderers produce a visible render error while their rejected Promises are observed.
+A plain string is classified from its URL extension; use an explicit source object when the URL is ambiguous. The optional `preview` property is application metadata used in the online demo; the library uses `thumb` for the thumbnails plugin. A custom renderer may return an `HTMLElement` directly or `{ element, destroy }`. It must do so synchronously; Promise-returning renderers produce a visible render error while their rejected Promises are observed. Each concurrently rendered slide must return a distinct element. Reusing an element still owned by another slide produces a render error without moving or destroying the original; a released element may be returned again.
 
 ## Configuration
 
