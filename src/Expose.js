@@ -410,6 +410,7 @@ export class Expose {
    */
   #createPluginContext() {
     const subscriptions = new Set()
+    const regularSubscriptions = new Map()
     const toolbarButtons = new Set()
     const swipeClaim = Symbol('swipe-claim')
     let contextActive = true
@@ -442,7 +443,24 @@ export class Expose {
       // Events
       on: (event, handler) => {
         assertActive()
-        return trackSubscription(this.#events.on(event, handler))
+        if (typeof handler !== 'function') throw new TypeError('Event handler must be a function')
+        // EventBus deduplicates by callback identity. Scope that identity to
+        // this plugin so its disposer cannot retire the host's subscription.
+        let handlers = regularSubscriptions.get(event)
+        const existing = handlers?.get(handler)
+        if (existing) return existing
+        const unsubscribe = this.#events.on(event, (...args) => handler(...args))
+        if (!handlers) {
+          handlers = new Map()
+          regularSubscriptions.set(event, handlers)
+        }
+        const dispose = trackSubscription(() => {
+          handlers.delete(handler)
+          if (handlers.size === 0) regularSubscriptions.delete(event)
+          unsubscribe()
+        })
+        handlers.set(handler, dispose)
+        return dispose
       },
       once: (event, handler) => {
         assertActive()

@@ -268,6 +268,39 @@ test('failed plugin install preserves its original error despite async destroy f
   } finally { gallery.destroy() }
 })
 
+test('plugin rollback and unsubscribe preserve independently owned callbacks with shared identities', () => {
+  const gallery = new Expose([])
+  const calls = []
+  const shared = value => calls.push(value)
+  let publish, unsubscribe, duplicate
+  gallery.on('custom:event', shared)
+  gallery.use({ name: 'publisher', install(ctx) { publish = ctx.emit } })
+  try {
+    assert.throws(() => gallery.use({
+      name: 'failed',
+      install(ctx) {
+        ctx.on('custom:event', shared)
+        throw new Error('ordinary installation failure')
+      },
+    }), /ordinary installation failure/)
+    publish('custom:event', 'host')
+    assert.deepEqual(calls, ['host'])
+    gallery.use({
+      name: 'healthy',
+      install(ctx) {
+        unsubscribe = ctx.on('custom:event', shared)
+        duplicate = ctx.on('custom:event', shared)
+      },
+    })
+    publish('custom:event', 'both')
+    assert.deepEqual(calls, ['host', 'both', 'both'])
+    duplicate()
+    unsubscribe()
+    publish('custom:event', 'host again')
+    assert.deepEqual(calls, ['host', 'both', 'both', 'host again'])
+  } finally { gallery.destroy() }
+})
+
 test('failed plugin installation revokes its captured context', () => {
   const gallery = new Expose([{ src: '/a.jpg' }])
   let captured
