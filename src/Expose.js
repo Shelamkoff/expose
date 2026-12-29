@@ -3,6 +3,7 @@ import { SlideRenderer } from './SlideRenderer.js'
 import { AnimationManager } from './AnimationManager.js'
 import { Toolbar } from './Toolbar.js'
 import { releaseFullscreen } from './fullscreen.js'
+import { publishCollectionRevision } from './pluginCollection.js'
 import { isToolbarIcon, setToolbarIcon, svgIcon } from './toolbarIcons.js'
 import { lockBodyScroll, unlockBodyScroll, resolveType } from './utils.js'
 
@@ -214,6 +215,8 @@ export class Expose {
 
   /** Invalidates continuations from obsolete asynchronous animations. */
   #lifecycleVersion = 0
+
+  #collectionRevision = 0
 
   /** @type {AbortController | null} */
   #animationController = null
@@ -769,6 +772,18 @@ export class Expose {
   /** @returns {import('./types').SlideData[]} */
   getSlides() { return [...this.#slides] }
 
+  #resetPluginCollections() {
+    const revision = ++this.#collectionRevision
+    for (const { context } of this.#plugins.values()) {
+      if (this.#collectionRevision !== revision) return
+      try {
+        publishCollectionRevision(context, revision)
+      } catch (error) {
+        reportError(failure => console.error('Expose: plugin collection reset failed', failure), error)
+      }
+    }
+  }
+
   /**
    * Replace all slides.
    * @param {import('./types').SlideData[]} slides
@@ -781,6 +796,7 @@ export class Expose {
     for (const slide of nextSlides) validateSlide(slide)
     const closeOnEmpty = nextSlides.length === 0
     this.#slides = nextSlides
+    this.#resetPluginCollections()
     // Closed galleries retain the selection, but it must remain valid after
     // replacing the collection with a shorter (or empty) one.
     if (!this.#isOpen) {
@@ -841,6 +857,7 @@ export class Expose {
     this.#assertNotClosing()
     validateSlide(slide)
     this.#slides.push(slide)
+    this.#resetPluginCollections()
     if (this.#isOpen) {
       const generation = this.#lifecycleVersion
       const isCurrent = () => !this.#destroyed && this.#lifecycleVersion === generation
@@ -897,6 +914,7 @@ export class Expose {
     this.#slides.splice(index, 1)
 
     if (this.#slides.length === 0) {
+      this.#resetPluginCollections()
       this.#currentIndex = -1
       this.#events.emit('slides:change', { slides: [] })
       void this.close()
@@ -916,6 +934,7 @@ export class Expose {
       newMap.set(newIdx, val)
     }
     this.#slideElements = newMap
+    this.#resetPluginCollections()
 
     if (this.#isOpen) {
       this.#publishSlide(generation, true, previousEntry, retiredFocus)

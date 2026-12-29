@@ -2006,3 +2006,128 @@ for (const supersede of ['replace', 'close']) {
     } finally { gallery.destroy() }
   }))
 }
+
+for (const placement of ['before', 'after']) {
+  for (const [mutation, event] of [
+    ['replace', 'slide:change'], ['same-descriptors', 'slide:change'],
+    ['remove', 'slide:change'], ['append', 'slides:change'],
+    ['replace', 'slides:change'], ['remove', 'slides:change'],
+  ]) {
+    test(`transform commands own the current collection (${mutation}, ${event}, listener ${placement})`, async () => withDOM(async ({ document }) => {
+      const { createTransform } = await import('../src/plugins/transform.js')
+      const transform = createTransform()
+      const initial = slides(3)
+      const gallery = new Expose(initial, { animation: 'none', preload: 1 })
+      const otherTransform = createTransform()
+      const other = new Expose(slides(2), { animation: 'none', preload: 0, plugins: [otherTransform] })
+      let context, armed = false
+      const observations = []
+      const rotations = []
+      const currentStyle = () => context.getSlideElement()?.transformEl.style.transform ?? ''
+      const currentButton = () => context.getSlide()
+      const callback = () => {
+        if (!armed) return
+        observations.push({ before: currentStyle(), selected: currentButton() })
+        transform.rotateCW()
+        observations.push({ after: currentStyle() })
+      }
+      if (placement === 'before') gallery.on(event, callback)
+      gallery.use(transform)
+      if (placement === 'after') gallery.on(event, callback)
+      gallery.use({ name: 'observe-transform', install(ctx) { context = ctx } })
+      gallery.on('rotate', ({ rotation }) => rotations.push(rotation))
+      try {
+        await other.open(0)
+        otherTransform.rotateCCW()
+        const otherSurface = document.querySelector('.expose__slide-transform')
+        const otherStyle = otherSurface.style.transform
+        await gallery.open(1)
+        transform.rotateCW()
+        transform.flipH()
+        assert.match(currentStyle(), /rotate\(90deg\).*scaleX\(-1\)/)
+        rotations.length = 0
+        armed = true
+        const replacement = slides(3)
+        if (mutation === 'replace') gallery.setSlides(replacement)
+        if (mutation === 'same-descriptors') gallery.setSlides(gallery.getSlides())
+        if (mutation === 'remove') gallery.removeSlide(0)
+        if (mutation === 'append') gallery.addSlide(replacement[0])
+        armed = false
+        const selected = mutation === 'replace' ? replacement[1] : initial[1]
+        assert.equal(currentButton(), selected)
+        assert.equal(observations.length, 2)
+        assert.match(observations[0].before, /^(|rotate\(0deg\) scaleX\(1\) scaleY\(1\))$/)
+        assert.equal(observations[0].selected, selected)
+        assert.deepEqual(rotations, [90])
+        const rotation = 'rotate(90deg) scaleX(1) scaleY(1)'
+        assert.equal(observations[1].after, rotation)
+        assert.equal(currentStyle(), rotation)
+        const index = gallery.getIndex()
+        await gallery.goTo(index === 0 ? 1 : 0)
+        assert.match(currentStyle(), /^(|rotate\(0deg\) scaleX\(1\) scaleY\(1\))$/)
+        await gallery.goTo(index)
+        assert.equal(currentStyle(), rotation)
+        assert.equal(otherSurface.style.transform, otherStyle)
+        await gallery.close()
+        await gallery.open(index)
+        assert.match(currentStyle(), /^(|rotate\(0deg\) scaleX\(1\) scaleY\(1\))$/)
+      } finally { gallery.destroy(); other.destroy() }
+    }))
+  }
+}
+
+test('transform is reset before public slide publication even without a new command', async () => withDOM(async () => {
+  const { createTransform } = await import('../src/plugins/transform.js')
+  const transform = createTransform()
+  const gallery = new Expose(slides(3), { animation: 'none', preload: 1 })
+  let context
+  const observed = []
+  gallery.on('slide:change', () => observed.push(context.getSlideElement()?.transformEl.style.transform ?? ''))
+  gallery.use(transform)
+  gallery.use({ name: 'observe-before-transform', install(ctx) { context = ctx } })
+  try {
+    await gallery.open(1)
+    transform.rotateCW()
+    transform.flipH()
+    gallery.removeSlide(0)
+    assert.deepEqual(observed, [''])
+    assert.match(context.getSlideElement().transformEl.style.transform, /^(|rotate\(0deg\) scaleX\(1\) scaleY\(1\))$/)
+  } finally { gallery.destroy() }
+}))
+
+test('a nested collection supersedes older transform commands without clearing the latest one', async () => withDOM(async () => {
+  const { createTransform } = await import('../src/plugins/transform.js')
+  const transform = createTransform()
+  const gallery = new Expose(slides(3), { animation: 'none', preload: 1 })
+  const intermediate = { src: '/intermediate.jpg' }
+  const latest = { src: '/latest.jpg' }
+  let context
+  const rotations = []
+  gallery.on('slide:change', ({ slide }) => {
+    if (slide === intermediate) {
+      transform.rotateCW()
+      gallery.setSlides([latest])
+    } else if (slide === latest) transform.rotateCCW()
+  })
+  gallery.use(transform)
+  gallery.use({ name: 'observe-nested', install(ctx) { context = ctx } })
+  gallery.on('rotate', ({ rotation }) => rotations.push(rotation))
+  try {
+    await gallery.open(0)
+    transform.rotateCW()
+    transform.flipH()
+    rotations.length = 0
+    gallery.setSlides([intermediate])
+    assert.equal(gallery.getSlide(), latest)
+    assert.deepEqual(rotations, [90, -90])
+    const expected = 'rotate(-90deg) scaleX(1) scaleY(1)'
+    assert.equal(context.getSlideElement().transformEl.style.transform, expected)
+    // Invalid/no-op collection requests are not genuine collection commits.
+    gallery.removeSlide(10)
+    assert.throws(() => gallery.setSlides([null]), TypeError)
+    assert.equal(context.getSlideElement().transformEl.style.transform, expected)
+    // Public custom event emission is not itself a collection replacement.
+    context.emit('slides:change', { slides: gallery.getSlides() })
+    assert.equal(context.getSlideElement().transformEl.style.transform, expected)
+  } finally { gallery.destroy() }
+}))

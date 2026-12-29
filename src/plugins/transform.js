@@ -1,4 +1,5 @@
 import { svgIcon } from '../toolbarIcons.js'
+import { onCollectionRevision } from '../pluginCollection.js'
 const ICONS = {
   rotateCW: svgIcon([["path",{"d":"M4.05 11a8 8 0 1 1 .5 4m-.5 5v-5h5"}]], 20, true),
   rotateCCW: svgIcon([["path",{"d":"M19.95 11a8 8 0 1 0 -.5 4m.5 5v-5h-5"}]], 20, true),
@@ -106,7 +107,7 @@ export function createTransform() {
       unsubs.push(
         context.on('close', () => transforms.clear()),
         context.on('slide:change', () => apply()),
-        context.on('slides:change', () => {
+        onCollectionRevision(context, () => {
           transforms.clear()
           for (let index = 0; index < context.getSlideCount(); index++) {
             const entry = context.getSlideElement(index)

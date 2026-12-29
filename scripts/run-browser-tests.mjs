@@ -82,6 +82,97 @@ try {
   }
   console.log('Browser lifecycle passed:', result)
 
+  // Transform state belongs to the committed collection, not the listener's
+  // position in the public event sequence. Commands from those callbacks
+  // must operate on the new collection and survive subsequent publication.
+  const transformPage = await newFixturePage(browser, { viewport: { width: 800, height: 600 }, reducedMotion: 'reduce' })
+  const transformUrl = `http://${host}:${port}/__expose_transform_collection__`
+  await transformPage.route(transformUrl, route => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+    <link rel="stylesheet" href="/styles/expose.css">
+    <script type="importmap">{"imports":{"@shelamkoff/event-bus":"/node_modules/@shelamkoff/event-bus/dist/index.js"}}</script>` }))
+  const transformErrors = []
+  transformPage.on('pageerror', error => transformErrors.push(error.message))
+  try {
+    await transformPage.goto(transformUrl)
+    const result = await transformPage.evaluate(async () => {
+      const { Expose, createTransform } = await import('/src/index.js')
+      const make = color => {
+        const canvas = document.createElement('canvas')
+        canvas.width = 90; canvas.height = 60
+        const ctx = canvas.getContext('2d')
+        ctx.fillStyle = color; ctx.fillRect(0, 0, 90, 60)
+        ctx.fillStyle = '#ffcc00'; ctx.fillRect(0, 0, 20, 20)
+        return { src: canvas.toDataURL() }
+      }
+      const identity = [1, 0, 0, 1], quarterTurn = [0, 1, -1, 0]
+      const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+      const failures = []
+      let cases = 0
+      for (const placement of ['before', 'after']) {
+        for (const [mutation, event] of [
+          ['replace', 'slide:change'], ['same-descriptors', 'slide:change'],
+          ['remove', 'slide:change'], ['append', 'slides:change'],
+          ['replace', 'slides:change'], ['remove', 'slides:change'],
+        ]) {
+          const label = `${placement}/${mutation}/${event}`
+          const transform = createTransform()
+          const initial = [make('#a00'), make('#06a'), make('#080')]
+          const replacement = [make('#321'), make('#456'), make('#789')]
+          const gallery = new Expose(initial, { animation: 'none', preload: 1 })
+          let context, armed = false
+          const observations = [], rotations = []
+          const matrix = () => {
+            const element = context.getSlideElement()?.transformEl
+            const value = getComputedStyle(element).transform
+            const m = new DOMMatrix(value === 'none' ? undefined : value)
+            return [m.a, m.b, m.c, m.d].map(Math.round)
+          }
+          const callback = () => {
+            if (!armed) return
+            observations.push(matrix())
+            transform.rotateCW()
+            observations.push(matrix())
+          }
+          if (placement === 'before') gallery.on(event, callback)
+          gallery.use(transform)
+          if (placement === 'after') gallery.on(event, callback)
+          gallery.use({ name: 'observe-matrix', install(ctx) { context = ctx } })
+          gallery.on('rotate', ({ rotation }) => rotations.push(rotation))
+          try {
+            await gallery.open(1)
+            transform.rotateCW(); transform.flipH()
+            if (!equal(matrix(), [0, -1, -1, 0])) failures.push([label, 'old transform', matrix()])
+            rotations.length = 0
+            armed = true
+            if (mutation === 'replace') gallery.setSlides(replacement)
+            if (mutation === 'same-descriptors') gallery.setSlides(gallery.getSlides())
+            if (mutation === 'remove') gallery.removeSlide(0)
+            if (mutation === 'append') gallery.addSlide(replacement[0])
+            armed = false
+            const final = matrix(), selected = gallery.getIndex()
+            await gallery.goTo(selected === 0 ? 1 : 0)
+            const other = matrix()
+            await gallery.goTo(selected)
+            const revisited = matrix()
+            if (!equal(observations, [identity, quarterTurn]) || !equal(rotations, [90])
+              || !equal(final, quarterTurn) || !equal(other, identity) || !equal(revisited, quarterTurn)) {
+              failures.push([label, { observations, rotations, final, other, revisited }])
+            }
+            await gallery.close()
+            await gallery.open(selected)
+            if (!equal(matrix(), identity)) failures.push([label, 'close/reopen', matrix()])
+            cases++
+          } finally { gallery.destroy() }
+        }
+      }
+      return { cases, failures, remaining: document.querySelectorAll('.expose').length }
+    })
+    if (result.cases !== 12 || result.failures.length || result.remaining || transformErrors.length) {
+      throw new Error(`Transform collection ownership failed: ${JSON.stringify(result)}; ${transformErrors.join('; ')}`)
+    }
+    console.log('Transform collection commands retained current native geometry in 12 cases')
+  } finally { await transformPage.close() }
+
   // Responsive changes must not leave a previously panned image wholly
   // outside its slide, even when the viewport becomes much smaller.
   const resizePage = await newFixturePage(browser, { viewport: { width: 1600, height: 1000 }, reducedMotion: 'reduce' })
