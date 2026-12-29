@@ -272,7 +272,7 @@ export class Expose {
   #swipeBlocks = new Set()
 
   /* ── Slide DOM elements ── */
-  /** @type {Map<number, { el: HTMLElement, transformEl: HTMLElement, cleanup?: () => void }>} */
+  /** @type {Map<number, { el: HTMLElement, transformEl: HTMLElement, contentEl: HTMLElement, cleanup?: () => void }>} */
   #slideElements = new Map()
 
   /** @type {Map<number, number>} In-flight slide indices and their lifecycle generations. */
@@ -991,13 +991,7 @@ export class Expose {
     this.#overlay.setAttribute('aria-label', 'Image gallery')
     this.#overlay.tabIndex = -1
 
-    if (this.#options.closeOnBackdrop) {
-      this.#overlay.addEventListener('click', (e) => {
-        if (e.target === this.#overlay || e.target === this.#slideContainer) {
-          this.close()
-        }
-      }, { signal })
-    }
+    if (this.#options.closeOnBackdrop) this.#bindBackdropDismissal(this.#overlay, signal)
 
     // A real zero-tabindex boundary lets native Tab enter and leave
     // shadow roots or iframes after the explicit positive-tabindex segment.
@@ -1086,6 +1080,67 @@ export class Expose {
     document.body.appendChild(guard)
     document.body.appendChild(this.#overlay)
     this.#overlay.focus({ preventScroll: true })
+  }
+
+  #bindBackdropDismissal(overlay, signal) {
+    // The full-size transparent wrappers cover the actual background. Only
+    // renderer-owned wrappers qualify; application descendants never do.
+    const isBackdrop = target => {
+      if (target === overlay || target === this.#slideContainer) return true
+      for (const { el, transformEl, contentEl } of this.#slideElements.values()) {
+        if (el.style.display !== 'none' && (target === el || target === transformEl || target === contentEl)) return true
+      }
+      return false
+    }
+    let press = null
+    const capture = { capture: true, signal }
+    const trackMove = event => {
+      if (!press || press.id !== event.pointerId) return
+      if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) press.blocked = true
+    }
+    // Zoom captures the pointer on the slide wrapper even when the press
+    // started on the image. Keep the true origin before it is retargeted.
+    overlay.addEventListener('pointerdown', event => {
+      if (!event.isPrimary || event.button !== 0) {
+        if (press) press.blocked = true
+        return
+      }
+      press = { id: event.pointerId, x: event.clientX, y: event.clientY,
+        backdrop: isBackdrop(event.target), down: event, up: null, blocked: false,
+        generation: this.#lifecycleVersion, index: this.#currentIndex }
+    }, capture)
+    overlay.addEventListener('pointermove', trackMove, capture)
+    overlay.addEventListener('pointerup', event => {
+      if (!press || press.id !== event.pointerId) return
+      trackMove(event)
+      press.up = event
+      const document = overlay.ownerDocument
+      const hit = typeof document.elementFromPoint === 'function'
+        ? document.elementFromPoint(event.clientX, event.clientY) : event.target
+      if (!isBackdrop(hit)) press.blocked = true
+    }, capture)
+    overlay.addEventListener('pointercancel', event => {
+      if (press && press.id === event.pointerId) press.blocked = true
+    }, capture)
+    overlay.addEventListener('lostpointercapture', event => {
+      if (press && press.id === event.pointerId && !press.up) press.blocked = true
+    }, capture)
+    overlay.addEventListener('click', event => {
+      const gesture = press
+      press = null
+      if (event.defaultPrevented || !isBackdrop(event.target)) return
+      // A synthesized direct click does not have a pointer sequence. Keep
+      // the previous overlay/container behavior; real gestures must have
+      // begun and ended on backdrop without a drag, pinch or consumption.
+      if (event.detail !== 0) {
+        if (gesture) {
+          if (!gesture.backdrop || gesture.blocked || !gesture.up
+            || gesture.down.defaultPrevented || gesture.up.defaultPrevented
+            || gesture.generation !== this.#lifecycleVersion || gesture.index !== this.#currentIndex) return
+        } else if (event.isTrusted || (event.target !== overlay && event.target !== this.#slideContainer)) return
+      }
+      void this.close()
+    }, { signal })
   }
 
   #teardownDOM() {
@@ -1336,7 +1391,7 @@ export class Expose {
     wrapper.style.display = 'none'
     wrapper.appendChild(transformEl)
 
-    const entry = { el: wrapper, transformEl, cleanup }
+    const entry = { el: wrapper, transformEl, contentEl: element, cleanup }
     // Connecting a custom element can synchronously replace or destroy its slide.
     // Register the wrapper first so reentrant teardown can release it.
     this.#slideElements.set(index, entry)

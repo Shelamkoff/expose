@@ -171,7 +171,7 @@ A plain string is classified from its URL extension; use an explicit source obje
 | --- | --- | --- | --- |
 | `loop` | `boolean` | `true` | Wraps previous/next navigation at the ends. |
 | `navigation` | `boolean` | `true` | Displays previous and next arrow buttons. Keyboard and swipe navigation remain separate. |
-| `closeOnBackdrop` | `boolean` | `true` | Closes when the backdrop is clicked. |
+| `closeOnBackdrop` | `boolean` | `true` | Closes on a deliberate click of the visible backdrop outside slide content, not a pan, swipe, or other drag. |
 | `animation` | `string` | `'fade'` | Registered animation name. |
 | `animationDuration` | `number` | `300` | Non-negative duration in milliseconds. |
 | `preload` | `number` | `1` | Number of neighboring slides retained on each side; slides outside this window are disposed. |

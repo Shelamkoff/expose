@@ -17,8 +17,8 @@ const executablePath = process.env.EXPOSE_BROWSER_EXECUTABLE_PATH
 // Resolve the installed dependency even when it is hoisted outside the demo root.
 // Only Playwright fixtures receive these modules. The demo server stays rooted.
 const eventBus = import.meta.resolve('@shelamkoff/event-bus')
-async function newFixturePage(browser) {
-  const page = await browser.newPage()
+async function newFixturePage(browser, options) {
+  const page = await browser.newPage(options)
   for (const file of ['index.js', 'src/EventBus.js']) {
     const target = new URL('/node_modules/@shelamkoff/event-bus/dist/' + file, url)
     const source = fileURLToPath(new URL(file, eventBus))
@@ -81,6 +81,206 @@ try {
     throw new Error(`Browser lifecycle failed: ${result}\n${errors.join('\n')}`)
   }
   console.log('Browser lifecycle passed:', result)
+
+  const backdropFrameUrl = `http://${host}:${port}/__expose_backdrop_frame__`
+  await page.route(backdropFrameUrl, route => route.fulfill({ contentType: 'text/html',
+    body: '<button>Frame action</button>' }))
+  // Use native pointer input, including actual pointer capture retargeting
+  // from the zoom plugin, rather than dispatching clicks at idealized nodes.
+  const backdropSource = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 1600; canvas.height = 1000
+    const paint = canvas.getContext('2d')
+    paint.fillStyle = '#d52b39'; paint.fillRect(0, 0, canvas.width, canvas.height)
+    const large = canvas.toDataURL()
+    canvas.width = 100; canvas.height = 80
+    paint.fillStyle = '#d52b39'; paint.fillRect(0, 0, 100, 80)
+    const small = canvas.toDataURL()
+    // Video-only synthetic fixture; no external resource or audio track.
+    let blob = new Blob([], { type: 'video/webm' })
+    if (canvas.captureStream && typeof MediaRecorder === 'function') {
+      const stream = canvas.captureStream(15)
+      try {
+        const type = ['video/webm', 'video/mp4'].find(value => MediaRecorder.isTypeSupported(value))
+        if (type) {
+          const chunks = [], recorder = new MediaRecorder(stream, { mimeType: type })
+          recorder.ondataavailable = event => chunks.push(event.data)
+          const stopped = new Promise((resolve, reject) => { recorder.onstop = resolve; recorder.onerror = reject })
+          recorder.start()
+          await new Promise(resolve => setTimeout(resolve, 150))
+          paint.fillStyle = '#2845ba'; paint.fillRect(0, 0, 100, 80)
+          await new Promise(resolve => setTimeout(resolve, 100))
+          recorder.stop()
+          await stopped
+          blob = new Blob(chunks, { type })
+        }
+      } finally { stream.getTracks().forEach(track => track.stop()) }
+    }
+    return { small, large, video: URL.createObjectURL(blob) }
+  })
+  let backdropCases = 0
+  try {
+    const scenarios = [
+      ...['image', 'video', 'iframe', 'custom'].flatMap(kind => [
+        { kind, action: 'padding', closes: true }, { kind, action: 'letterbox', closes: true },
+        { kind, action: 'content', closes: false },
+      ]),
+      { kind: 'image', action: 'letterbox', disabled: true, closes: false },
+      { kind: 'image', action: 'direct', closes: true },
+      { kind: 'image', action: 'direct', disabled: true, closes: false },
+      { kind: 'image', action: 'drag-from-content', closes: false },
+      { kind: 'image', action: 'drag-backdrop', closes: false },
+      { kind: 'image', action: 'consumed-click', closes: false },
+      { kind: 'image', action: 'consumed-press', closes: false },
+      { kind: 'zoom', action: 'letterbox', closes: true },
+      { kind: 'zoom', action: 'content', closes: false },
+      { kind: 'zoom', action: 'doubleclick', closes: false },
+      { kind: 'zoom', action: 'pan', closes: false },
+    ]
+    for (const scenario of scenarios) {
+      await page.evaluate(async ({ scenario, source, frameUrl }) => {
+        const { Expose, createZoom } = await import('/src/index.js')
+        document.querySelector('#focus-origin').focus()
+        const zoom = scenario.kind === 'zoom' ? createZoom({ step: 1 }) : null
+        const src = scenario.kind === 'video' ? { type: 'video', url: source.video, poster: source.small, muted: true }
+          : scenario.kind === 'iframe' ? { type: 'iframe', url: frameUrl }
+          : scenario.kind === 'custom' ? doc => {
+            const button = doc.createElement('button')
+            // A custom descendant with a wrapper-like class is still content.
+            button.className = 'expose__slide-content'
+            button.style.cssText = 'width:180px;height:120px'
+            button.textContent = 'Custom action'
+            button.addEventListener('click', () => { button.textContent = 'Custom activated' })
+            return button
+          } : scenario.action === 'pan' ? source.large : source.small
+        const gallery = new Expose([{ src, alt: 'Backdrop fixture' }], { animation: 'none',
+          closeOnBackdrop: !scenario.disabled, plugins: zoom ? [zoom] : [] })
+        window.backdropGallery = gallery
+        window.backdropZoom = zoom
+        await gallery.open()
+        const root = document.querySelector('.expose')
+        const image = root.querySelector('img')
+        if (image) await image.decode()
+        const video = root.querySelector('video')
+        if (video) video.style.cssText = 'width:100px;height:80px'
+        if (scenario.action === 'pan') {
+          zoom.zoomIn()
+          if (image) image.style.transition = 'none'
+          window.backdropPanBefore = image.style.transform
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        }
+        if (scenario.action === 'consumed-click') {
+          root.querySelector('.expose__slide-content').addEventListener('click', event => event.preventDefault(), { once: true })
+        }
+        if (scenario.action === 'consumed-press') {
+          root.querySelector('.expose__slide-content').addEventListener('pointerdown', event => event.preventDefault(), { once: true })
+        }
+      }, { scenario, source: backdropSource, frameUrl: backdropFrameUrl })
+      try {
+        const points = await page.evaluate(() => {
+          const root = document.querySelector('.expose')
+          const slide = root.querySelector('.expose__slide')
+          const transform = slide.querySelector('.expose__slide-transform')
+          const content = transform.firstElementChild
+          const media = content.firstElementChild
+          const r = media.getBoundingClientRect()
+          const middle = { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+          const padding = { x: 5, y: Math.round(innerHeight / 4) }
+          let letterbox
+          for (let y = 80; y < innerHeight - 80 && !letterbox; y += 14) for (let x = 120; x < innerWidth - 120; x += 14) {
+            const target = document.elementFromPoint(x, y)
+            if ((target === content || target === transform) && !(x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) {
+              letterbox = { x, y }; break
+            }
+          }
+          return { middle, padding, letterbox, paddingHit: document.elementFromPoint(padding.x, padding.y) === slide }
+        })
+        const isBlank = ['letterbox', 'drag-backdrop', 'consumed-click', 'consumed-press'].includes(scenario.action)
+        if (scenario.action === 'direct') await page.evaluate(() => document.querySelector('.expose').click())
+        else if (scenario.action === 'content' && scenario.kind === 'iframe') {
+          await page.frameLocator('.expose iframe').getByRole('button', { name: 'Frame action' }).click()
+        } else {
+          const point = scenario.action === 'padding' ? points.padding : isBlank ? points.letterbox : points.middle
+          if (!point || (scenario.action === 'padding' && !points.paddingHit)) throw new Error('Fixture did not hit intended backdrop')
+          if (['pan', 'drag-from-content', 'drag-backdrop'].includes(scenario.action)) {
+            await page.mouse.move(point.x, point.y)
+            await page.mouse.down()
+            await page.mouse.move(point.x + 110, point.y + 10, { steps: 5 })
+            await page.mouse.up()
+          } else if (scenario.action === 'doubleclick') await page.mouse.dblclick(point.x, point.y)
+          else await page.mouse.click(point.x, point.y)
+        }
+        await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)))
+        const receipt = await page.evaluate(() => ({ open: window.backdropGallery.isOpen(),
+          hostFocus: document.activeElement === document.querySelector('#focus-origin'),
+          customClicked: document.querySelector('.expose__slide button')?.textContent === 'Custom activated',
+          scale: window.backdropZoom?.getScale(), panChanged: window.backdropPanBefore !== document.querySelector('.expose__image')?.style.transform }))
+        if (receipt.open === scenario.closes || (scenario.closes && !receipt.hostFocus)) {
+          throw new Error(`Backdrop ${JSON.stringify(scenario)}: ${JSON.stringify(receipt)}`)
+        }
+        if (scenario.kind === 'custom' && scenario.action === 'content' && !receipt.customClicked) throw new Error('Custom backdrop action was swallowed')
+        if (scenario.action === 'doubleclick' && receipt.scale !== 2) throw new Error('Backdrop intercepted image double-click zoom')
+        if (scenario.action === 'pan' && !receipt.panChanged) throw new Error('Backdrop suppressed image pan')
+        backdropCases++
+      } finally { await page.evaluate(() => window.backdropGallery?.destroy()) }
+    }
+  } finally { await page.evaluate(url => URL.revokeObjectURL(url), backdropSource.video) }
+  console.log(`Backdrop dismissal and pointer ownership passed (${backdropCases} native cases)`)
+  if (engineName === 'chromium') {
+    // Chromium's native touch input path (not a physical touch device) also
+    // exercises the core swipe and two-pointer zoom ownership boundaries.
+    const touchPage = await newFixturePage(browser, { hasTouch: true })
+    const touchErrors = []
+    touchPage.on('pageerror', error => touchErrors.push(error.message))
+    await touchPage.route(url, route => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+      <link rel="stylesheet" href="/styles/expose.css">
+      <script type="importmap">{"imports":{"@shelamkoff/event-bus":"/node_modules/@shelamkoff/event-bus/dist/index.js"}}</script>
+      <button id="focus-origin">Open gallery</button>` }))
+    await touchPage.goto(url)
+    const session = await touchPage.context().newCDPSession(touchPage)
+    const touch = (type, points) => session.send('Input.dispatchTouchEvent', {
+      type, touchPoints: points.map(([x, y, id]) => ({ x, y, id })),
+    })
+    const { width, height } = touchPage.viewportSize()
+    const cx = width / 2, cy = height / 2
+    try {
+      await session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 })
+      await touchPage.evaluate(async source => {
+        const { Expose } = await import('/src/index.js')
+        document.querySelector('#focus-origin').focus()
+        window.touchBackdropGallery = new Expose([{ src: source }, { src: source }], { animation: 'none', loop: false })
+        await window.touchBackdropGallery.open()
+      }, backdropSource.small)
+      await touch('touchStart', [[cx + 60, 120, 1]])
+      await touch('touchMove', [[cx + 10, 120, 1]])
+      await touch('touchMove', [[cx - 140, 120, 1]])
+      await touch('touchEnd', [])
+      await touchPage.waitForFunction(() => window.touchBackdropGallery.isOpen() && window.touchBackdropGallery.getIndex() === 1)
+      await touch('touchStart', [[cx - 140, 120, 1]])
+      await touch('touchEnd', [])
+      await touchPage.waitForFunction(() => !window.touchBackdropGallery.isOpen() && document.activeElement === document.querySelector('#focus-origin'))
+      await touchPage.evaluate(async source => {
+        const { Expose, createZoom } = await import('/src/index.js')
+        window.touchBackdropGallery.destroy()
+        window.touchBackdropZoom = createZoom()
+        window.touchBackdropGallery = new Expose([{ src: source }], { animation: 'none', plugins: [window.touchBackdropZoom] })
+        await window.touchBackdropGallery.open()
+      }, backdropSource.small)
+      await touch('touchStart', [[cx - 20, cy, 1], [cx + 20, cy, 2]])
+      await touch('touchMove', [[cx - 40, cy, 1], [cx + 40, cy, 2]])
+      await touch('touchMove', [[cx - 50, cy, 1], [cx + 50, cy, 2]])
+      await touch('touchEnd', [])
+      await touchPage.waitForFunction(() => window.touchBackdropGallery.isOpen() && window.touchBackdropZoom.getScale() > 1)
+      await touch('touchStart', [[cx - 140, 120, 1]])
+      await touch('touchEnd', [])
+      await touchPage.waitForFunction(() => !window.touchBackdropGallery.isOpen() && document.activeElement === document.querySelector('#focus-origin'))
+      if (touchErrors.length) throw new Error(touchErrors.join('\n'))
+      console.log('Native touch swipe, pinch and separate backdrop taps passed (4 cases)')
+    } finally {
+      try { await touchPage.evaluate(() => window.touchBackdropGallery?.destroy()) }
+      finally { await session.detach(); await touchPage.close() }
+    }
+  }
 
   await page.emulateMedia({ reducedMotion: 'reduce' })
   try {
