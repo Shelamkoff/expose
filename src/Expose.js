@@ -243,6 +243,10 @@ export class Expose {
   #overlay = null
 
   /** @type {HTMLElement | null} */
+  #ordinaryGuard = null
+  #enteringOrdinary = false
+
+  /** @type {HTMLElement | null} */
   #slideContainer = null
 
   /** @type {HTMLElement | null} */
@@ -970,6 +974,22 @@ export class Expose {
       }, { signal })
     }
 
+    // A real zero-tabindex boundary lets native Tab enter and leave
+    // shadow roots or iframes after the explicit positive-tabindex segment.
+    // It is disabled for galleries without positive tab stops.
+    const ordinaryGuard = document.createElement('span')
+    ordinaryGuard.tabIndex = -1
+    ordinaryGuard.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none'
+    ordinaryGuard.addEventListener('focus', () => {
+      if (this.#enteringOrdinary || lastItem(modalState(document).instances) !== this) return
+      const focusable = this.#focusableElements()
+      const last = lastItem(focusable.filter(element => element.tabIndex > 0))
+      if (!last) ordinaryGuard.tabIndex = -1
+      ;(last ?? lastItem(focusable) ?? this.#overlay).focus({ preventScroll: true })
+    }, { signal })
+    this.#ordinaryGuard = ordinaryGuard
+    this.#overlay.appendChild(ordinaryGuard)
+
     // Slide container
     this.#slideContainer = document.createElement('div')
     this.#slideContainer.className = 'expose__slides'
@@ -1065,6 +1085,8 @@ export class Expose {
 
     this.#overlay?.remove()
     this.#overlay = null
+    this.#ordinaryGuard = null
+    this.#enteringOrdinary = false
     this.#slideContainer = null
     this.#navPrev = null
     this.#navNext = null
@@ -1098,7 +1120,7 @@ export class Expose {
     return [...this.#overlay.querySelectorAll(
       'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"])',
     )].filter(element => {
-      if (!isHtmlElement(element) || element.getClientRects().length === 0) return false
+      if (element === this.#ordinaryGuard || !isHtmlElement(element) || element.getClientRects().length === 0) return false
       if (element.hasAttribute('tabindex') && element.tabIndex < 0) return false
       if (element.matches(':disabled') || element.closest('[inert]')) return false
       // offsetParent is null for *visible* position:fixed controls. Check
@@ -1131,6 +1153,8 @@ export class Expose {
     if (!this.#overlay) return
     const document = this.#document
     const focusable = this.#focusableElements()
+    const positive = focusable.filter(element => element.tabIndex > 0)
+    if (this.#ordinaryGuard) this.#ordinaryGuard.tabIndex = positive.length ? 0 : -1
     if (focusable.length === 0) {
       event.preventDefault()
       this.#overlay.focus({ preventScroll: true })
@@ -1145,7 +1169,6 @@ export class Expose {
       return
     }
 
-    const positive = focusable.filter(element => element.tabIndex > 0)
     if (positive.length) {
       const index = positive.indexOf(active)
       const firstOrdinary = focusable[positive.length]
@@ -1168,11 +1191,9 @@ export class Expose {
         } else {
           // Native traversal must reach shadow or iframe contents that are
           // absent from the outer document's focusable-element query.
-          const overlay = this.#overlay
-          overlay.tabIndex = 0
-          overlay.focus({ preventScroll: true })
-          const view = document.defaultView ?? globalThis
-          view.setTimeout(() => { if (overlay.tabIndex === 0) overlay.tabIndex = -1 }, 0)
+          this.#enteringOrdinary = true
+          try { this.#ordinaryGuard?.focus({ preventScroll: true }) }
+          finally { this.#enteringOrdinary = false }
         }
         return
       }
