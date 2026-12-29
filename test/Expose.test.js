@@ -376,6 +376,24 @@ test('adding a slide during navigation keeps the outgoing wrapper until the tran
   }
 }))
 
+test('autoplay started by an earlier open callback displays its progress bar', async () => withDOM(async ({ document }) => {
+  const autoplay = createAutoplay({ interval: 60000 })
+  const gallery = new Expose(slides(3), { animation: 'none' })
+  gallery.on('open', () => autoplay.start())
+  gallery.use(autoplay)
+  const bar = () => document.querySelector('.expose__autoplay-bar')
+  try {
+    await gallery.open()
+    assert.equal(autoplay.isActive(), true)
+    assert.equal(bar().style.display, '')
+    assert.equal(bar().classList.contains('expose__autoplay-bar--active'), true)
+    await gallery.next()
+    assert.equal(bar().style.display, '')
+    autoplay.stop()
+    assert.equal(bar().style.display, 'none')
+  } finally { gallery.destroy() }
+}))
+
 test('closing refuses autoplay starts from code, stop listeners and the outgoing toolbar', async () => withDOM(async ({ document }) => {
   const autoplay = createAutoplay()
   const gallery = new Expose(slides(3), { animation: 'none', plugins: [autoplay] })

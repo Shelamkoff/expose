@@ -175,6 +175,7 @@ export function createAutoplay(options = {}) {
           bar.className = 'expose__autoplay-bar'
           bar.style.display = 'none'
           overlay.appendChild(bar)
+          if (active) showBar()
         }),
 
         context.on('slide:change', () => {
