@@ -48,6 +48,19 @@ export class Thumbnails {
   }
 
 
+  #onFocus = () => {
+    const observer = this.#resizeObserver
+    const width = this.#el.getBoundingClientRect().width
+    if (!observer || width === this.#viewportWidth) return
+    // Focus can occur between two layout sizes before ResizeObserver delivers
+    // either one. Capture that actual wider/narrower layout and reobserve so
+    // a final size equal to the old observation still produces a notification.
+    this.#viewportWidth = width
+    this.#activeVisible = this.#isVisible(this.#thumbs[this.#activeIndex])
+    observer.unobserve(this.#el)
+    if (this.#resizeObserver === observer) observer.observe(this.#el)
+  }
+
   /**
    * @param {{ goTo(index: number): void }} callbacks
    * @param {{ thumbnailWidth?: number, thumbnailHeight?: number, ownerDocument?: Document }} options
@@ -142,6 +155,7 @@ export class Thumbnails {
     this.#resizeObserver?.disconnect()
     this.#resizeObserver = null
     this.#el.removeEventListener('scroll', this.#onScroll)
+    this.#el.removeEventListener('focusin', this.#onFocus)
     this.#viewportWidth = 0
     this.#activeVisible = false
     this.#listenerController?.abort()
@@ -206,12 +220,14 @@ export class Thumbnails {
     })
     this.#resizeObserver = observer
     this.#el.addEventListener('scroll', this.#onScroll, { passive: true })
+    this.#el.addEventListener('focusin', this.#onFocus)
     try {
       observer.observe(this.#el)
     } catch (error) {
       observer.disconnect()
       this.#resizeObserver = null
       this.#el.removeEventListener('scroll', this.#onScroll)
+      this.#el.removeEventListener('focusin', this.#onFocus)
       throw error
     }
   }

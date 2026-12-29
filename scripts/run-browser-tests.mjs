@@ -300,9 +300,18 @@ try {
         } }))
         const ResizeObserver = window.ResizeObserver
         let watched = 0, disconnected = 0
+        const deliveredWidths = []
         window.ResizeObserver = class extends ResizeObserver {
+          constructor(callback) {
+            super((entries, observer) => {
+              callback(entries, observer)
+              for (const { target } of entries) {
+                if (target.matches('.expose__thumbnails')) deliveredWidths.push(target.getBoundingClientRect().width)
+              }
+            })
+          }
           observe(element, options) {
-            if (element.matches('.expose__thumbnails')) { this.thumbnailStrip = true; watched++ }
+            if (element.matches('.expose__thumbnails') && !this.thumbnailStrip) { this.thumbnailStrip = true; watched++ }
             return super.observe(element, options)
           }
           disconnect() {
@@ -311,7 +320,7 @@ try {
           }
         }
         const gallery = new Expose(slides, { animation: 'none', loop: false, plugins: [createThumbnails()] })
-        window.responsiveThumb = { gallery, previousDir, ResizeObserver,
+        window.responsiveThumb = { gallery, previousDir, ResizeObserver, deliveredWidths,
           counts: () => ({ watched, disconnected }) }
         await gallery.open(8)
       }, dir)
@@ -328,14 +337,20 @@ try {
           focused: focus.matches('.expose__thumb') ? focus.getAttribute('aria-label') : null,
           focusVisible: focus.matches('.expose__thumb') && visible(focus) }
       })
+      const waitForStripWidth = width => page.waitForFunction(width => {
+        const widths = responsiveThumb.deliveredWidths
+        return widths[widths.length - 1] === width
+      }, width)
       try {
+        // Observe the actual intermediate sizes, not a guessed number of frames.
+        await waitForStripWidth(1000)
         await page.waitForFunction(() => {
           const s = document.querySelector('.expose__thumbnails'), a = s.querySelector('[aria-current=true]')
           const r = s.getBoundingClientRect(), b = a.getBoundingClientRect()
           return b.left >= r.left && b.right <= r.right
         })
         await page.setViewportSize({ width: 340, height: 600 })
-        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        await waitForStripWidth(340)
         const narrowed = await read()
         if (!narrowed.activeVisible || narrowed.width !== 340) {
           throw new Error(`${dir}: responsive strip clipped its previously visible active thumb: ${JSON.stringify(narrowed)}`)
@@ -343,6 +358,7 @@ try {
         // A deliberately scrolled-away active item must not pull the strip back
         // merely because the viewport changes. Actual navigation still reveals it.
         await page.setViewportSize({ width: 1000, height: 600 })
+        await waitForStripWidth(1000)
         await page.evaluate(async () => {
           await responsiveThumb.gallery.goTo(22)
           document.querySelector('.expose__thumbnails').scrollLeft = 0
@@ -353,31 +369,36 @@ try {
           throw new Error(`${dir}: manual scroll fixture did not move away from the active item`)
         }
         await page.setViewportSize({ width: 340, height: 600 })
-        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        await waitForStripWidth(340)
         const manualResize = await read()
         if (manualResize.scroll !== 0 || manualResize.activeVisible) {
           throw new Error(`${dir}: resize overrode deliberate manual scrolling: ${JSON.stringify(manualResize)}`)
         }
         await page.evaluate(() => responsiveThumb.gallery.goTo(23))
         if (!(await read()).activeVisible) throw new Error(`${dir}: navigation did not restore active visibility`)
-        // Focus a different thumbnail by actual keyboard navigation. Resize
-        // must not prioritize the selected item over the focused control.
+        // Focus a different thumbnail by actual keyboard navigation in a real
+        // intermediate wider layout, without assuming the observer has already
+        // delivered that size. The next shrink may coalesce back to 340px.
         await page.setViewportSize({ width: 1000, height: 600 })
         await page.evaluate(() => document.querySelectorAll('.expose__thumb')[19].focus())
         await page.keyboard.press('Tab')
         const focused = await read()
-        if (focused.focused !== 'Go to slide 21' || !focused.focusVisible) {
+        if (focused.width !== 1000 || focused.focused !== 'Go to slide 21' || !focused.focusVisible) {
           throw new Error(`${dir}: keyboard focus fixture failed: ${JSON.stringify(focused)}`)
         }
         // Changing the thumb strip itself also exercises real ResizeObserver,
         // independently of the global window resize event.
+        const previousDeliveryCount = await page.evaluate(() => responsiveThumb.deliveredWidths.length)
         await page.evaluate(() => {
           const strip = document.querySelector('.expose__thumbnails')
           strip.style.width = '340px'
           strip.style.boxSizing = 'border-box'
           strip.style.right = 'auto'
         })
-        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        await page.waitForFunction(count => {
+          const widths = responsiveThumb.deliveredWidths
+          return widths.length > count && widths[widths.length - 1] === 340
+        }, previousDeliveryCount)
         const resizedFocus = await read()
         if (resizedFocus.focused !== focused.focused || !resizedFocus.focusVisible) {
           throw new Error(`${dir}: strip resize clipped or stole keyboard focus: ${JSON.stringify(resizedFocus)}`)
