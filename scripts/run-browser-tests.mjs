@@ -82,6 +82,128 @@ try {
   }
   console.log('Browser lifecycle passed:', result)
 
+  // Responsive changes must not leave a previously panned image wholly
+  // outside its slide, even when the viewport becomes much smaller.
+  const resizePage = await newFixturePage(browser, { viewport: { width: 1600, height: 1000 }, reducedMotion: 'reduce' })
+  const resizeUrl = `http://${host}:${port}/__expose_zoom_resize__`
+  await resizePage.route(resizeUrl, route => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+    <link rel="stylesheet" href="/styles/expose.css">
+    <script type="importmap">{"imports":{"@shelamkoff/event-bus":"/node_modules/@shelamkoff/event-bus/dist/index.js"}}</script>
+    <button id="origin">Open</button>` }))
+  const resizeErrors = []
+  resizePage.on('pageerror', error => resizeErrors.push(error.message))
+  try {
+    await resizePage.goto(resizeUrl)
+    await resizePage.evaluate(() => {
+      const Observer = window.ResizeObserver
+      window.resizeObserverRecords = []
+      window.ResizeObserver = class extends Observer {
+        constructor(callback) { super(callback); this.record = { observed: [], disconnected: false }; window.resizeObserverRecords.push(this.record) }
+        observe(target, options) { this.record.observed.push(target.className); super.observe(target, options) }
+        disconnect() { this.record.disconnected = true; super.disconnect() }
+      }
+    })
+    const directions = [
+      { name: 'right', start: [100, 500], end: [1480, 500], axis: 0, sign: 1 },
+      { name: 'left', start: [1480, 500], end: [100, 500], axis: 0, sign: -1 },
+      { name: 'bottom', start: [800, 100], end: [800, 900], axis: 1, sign: 1 },
+      { name: 'top', start: [800, 900], end: [800, 100], axis: 1, sign: -1 },
+      { name: 'rotated and flipped', start: [100, 500], end: [1480, 500], rotated: true },
+      { name: 'centered' },
+    ]
+    const readZoom = () => resizePage.evaluate(() => {
+      const image = document.querySelector('.expose__image')
+      const slide = document.querySelector('.expose__slide')
+      const a = image.getBoundingClientRect(), r = slide.getBoundingClientRect()
+      const transform = new DOMMatrix(getComputedStyle(image).transform)
+      return { scale: window.resizeZoom.getScale(), index: window.resizeGallery.getIndex(),
+        translation: [transform.e, transform.f], base: [image.offsetWidth, image.offsetHeight],
+        viewport: [r.width, r.height], events: window.resizeEvents,
+        overlap: [Math.max(0, Math.min(a.right, r.right) - Math.max(a.left, r.left)),
+          Math.max(0, Math.min(a.bottom, r.bottom) - Math.max(a.top, r.top))],
+        centerImage: document.elementFromPoint(innerWidth / 2, innerHeight / 2) === image }
+    })
+    for (const scenario of directions) {
+      await resizePage.setViewportSize({ width: 1600, height: 1000 })
+      await resizePage.evaluate(async scenario => {
+        const { Expose, createZoom, createTransform } = await import('/src/index.js')
+        const canvas = document.createElement('canvas')
+        canvas.width = 1600; canvas.height = 1000
+        const context = canvas.getContext('2d'); context.fillStyle = '#d52b39'
+        context.fillRect(0, 0, canvas.width, canvas.height)
+        const zoom = createZoom({ min: 1, max: 4, step: 1 })
+        const transform = createTransform()
+        const gallery = new Expose([{ src: canvas.toDataURL() }], {
+          animation: 'none', plugins: [zoom, transform],
+        })
+        window.resizeZoom = zoom; window.resizeGallery = gallery; window.resizeEvents = 0
+        gallery.on('zoom:change', () => window.resizeEvents++)
+        document.querySelector('#origin').focus()
+        await gallery.open(); await document.querySelector('.expose__image').decode()
+        zoom.zoomIn(); zoom.zoomIn(); zoom.zoomIn()
+        if (scenario.rotated) { transform.rotateCW(); transform.flipH() }
+      }, scenario)
+      if (scenario.start) {
+        for (let drag = 0; drag < 3; drag++) {
+          await resizePage.mouse.move(...scenario.start); await resizePage.mouse.down()
+          await resizePage.mouse.move(...scenario.end, { steps: 4 }); await resizePage.mouse.up()
+          // Distinct pans must not be interpreted as the plugin's documented
+          // double-click zoom toggle (300 ms).
+          if (drag < 2) await resizePage.waitForTimeout(330)
+        }
+      }
+      const before = await readZoom()
+      if (!before.centerImage || before.scale !== 4 || (scenario.start && Math.max(...before.translation.map(Math.abs)) < 500)) {
+        throw new Error(`Zoom resize fixture did not establish the old pan: ${JSON.stringify({ scenario, before })}`)
+      }
+      await resizePage.setViewportSize({ width: 320, height: 240 })
+      await resizePage.waitForFunction(() => document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.classList.contains('expose__image'), null, { timeout: 3000 })
+      const shrunk = await readZoom()
+      if (shrunk.scale !== before.scale || shrunk.index !== before.index || shrunk.events !== before.events ||
+          !shrunk.centerImage || shrunk.overlap.some(value => value <= 0)) {
+        throw new Error(`Responsive zoom lost its selected image: ${JSON.stringify({ scenario, before, shrunk })}`)
+      }
+      if (scenario.axis !== undefined) {
+        const bound = Math.max(0, (shrunk.base[scenario.axis] * shrunk.scale - shrunk.viewport[scenario.axis]) / 2)
+        if (Math.abs(shrunk.translation[scenario.axis] - scenario.sign * bound) > 1 ||
+            Math.abs(shrunk.translation[1 - scenario.axis]) > 1) {
+          throw new Error(`Responsive zoom did not clamp the existing pan: ${JSON.stringify({ scenario, shrunk, bound })}`)
+        }
+      } else if (!scenario.start && shrunk.translation.some(value => value !== 0)) {
+        throw new Error(`Centered zoom moved during resize: ${JSON.stringify(shrunk)}`)
+      }
+      await resizePage.setViewportSize({ width: 1600, height: 1000 })
+      // A grow that keeps the previous pan within the new bounds must not reset it.
+      await resizePage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      const grown = await readZoom()
+      if (grown.scale !== shrunk.scale || grown.events !== shrunk.events || !grown.centerImage ||
+          grown.translation.some((value, i) => Math.abs(value - shrunk.translation[i]) > 1)) {
+        throw new Error(`In-bounds zoom pan moved on growth: ${JSON.stringify({ scenario, shrunk, grown })}`)
+      }
+      if (scenario.name === 'right') {
+        // A responsive image-only geometry change must also update the pan,
+        // even though the outer slide viewport has not changed.
+        await resizePage.locator('.expose__image').evaluate(image => { image.style.maxWidth = '500px' })
+        await resizePage.waitForFunction(() => {
+          const image = document.querySelector('.expose__image')
+          const matrix = new DOMMatrix(getComputedStyle(image).transform)
+          return image.offsetWidth === 500 && Math.abs(matrix.e - 200) < 1
+        })
+        const targetOnly = await readZoom()
+        if (targetOnly.viewport[0] !== grown.viewport[0] || targetOnly.scale !== grown.scale ||
+            targetOnly.events !== grown.events || !targetOnly.centerImage) throw new Error(`Image-only resize lost pan: ${JSON.stringify(targetOnly)}`)
+      }
+      await resizePage.evaluate(async () => { await window.resizeGallery.close(); window.resizeGallery.destroy() })
+      const records = await resizePage.evaluate(() => window.resizeObserverRecords)
+      if (records.length !== directions.indexOf(scenario) + 1 || records.some(record => !record.disconnected ||
+          !record.observed.includes('expose__slide') || !record.observed.includes('expose__image'))) {
+        throw new Error(`Responsive zoom observer leaked or missed its owned geometry: ${JSON.stringify(records)}`)
+      }
+    }
+    if (resizeErrors.length) throw new Error(resizeErrors.join('\n'))
+    console.log('Responsive zoom pan stayed visible after shrinking and growing in six native cases')
+  } finally { await resizePage.close() }
+
   const backdropFrameUrl = `http://${host}:${port}/__expose_backdrop_frame__`
   await page.route(backdropFrameUrl, route => route.fulfill({ contentType: 'text/html',
     body: '<button>Frame action</button>' }))

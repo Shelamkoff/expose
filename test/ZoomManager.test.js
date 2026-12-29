@@ -256,3 +256,61 @@ test('a toolbar command during a pinch becomes the new scale for the same pair',
     assert.equal(manager.getScale(), 4.5)
   } finally { manager.destroy() }
 })
+
+test('attached image and container resize clamp existing pan and rebase an active gesture', () => {
+  const observers = []
+  class Observer {
+    constructor(callback) { this.callback = callback; this.targets = []; this.disconnected = false; observers.push(this) }
+    observe(target) { this.targets.push(target) }
+    disconnect() { this.disconnected = true }
+    deliver() { this.callback(this.targets.map(target => ({ target }))) }
+  }
+  const container = new FakeContainer()
+  container.ownerDocument = { defaultView: { ResizeObserver: Observer } }
+  let width = 100, height = 100
+  container.getBoundingClientRect = () => ({ left: 0, top: 0, width, height })
+  const events = [], claims = []
+  const manager = new ZoomManager({ emit: (...args) => events.push(args), setSwipeBlocked: value => claims.push(value) },
+    { zoomMin: 1, zoomMax: 4, zoomStep: 3 })
+  const translation = () => container.image.style.transform.match(/translate3d\(([^,]+)px, ([^,]+)px, 0\)/).slice(1).map(Number)
+  try {
+    manager.attach(container)
+    manager.zoomIn()
+    container.dispatch('pointerdown', { clientX: 50 })
+    container.dispatch('pointermove', { clientX: 250 })
+    assert.deepEqual(translation(), [150, 0])
+    assert.deepEqual(observers[0]?.targets, [container, container.image])
+    // Both responsive target and viewport shrink, so the former pan would
+    // now move the entire image outside the slide.
+    width = height = 50
+    container.image.offsetWidth = container.image.offsetHeight = 40
+    observers[0].deliver()
+    assert.deepEqual(translation(), [55, 0])
+    assert.equal(manager.getScale(), 4)
+    assert.equal(events.length, 1, 'resize must not report a scale change')
+    assert.equal(claims.at(-1), true)
+    assert.ok(container.captures.has(1), 'resize must not retire the current pointer')
+    container.dispatch('pointermove', { clientX: 240 })
+    assert.deepEqual(translation(), [45, 0], 'movement continues from the clamped pan')
+    observers[0].deliver()
+    assert.deepEqual(translation(), [45, 0], 'duplicate layout delivery does not reset pan')
+    container.dispatch('pointerup', { clientX: 240 })
+    // A container-only growth and target-only shrink both change the bound.
+    width = height = 100
+    observers[0].deliver()
+    assert.deepEqual(translation(), [30, 0])
+    container.image.offsetWidth = 30
+    observers[0].deliver()
+    assert.deepEqual(translation(), [10, 0])
+    manager.detach()
+    assert.equal(observers[0].disconnected, true)
+    const other = new FakeContainer()
+    other.ownerDocument = container.ownerDocument
+    manager.attach(other)
+    const current = other.image.style.transform
+    observers[0].deliver()
+    assert.equal(other.image.style.transform, current, 'retired observer cannot update a new attachment')
+    assert.equal(observers.length, 2)
+  } finally { manager.destroy() }
+  assert.equal(observers[1]?.disconnected, true)
+})

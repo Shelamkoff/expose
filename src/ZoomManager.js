@@ -18,6 +18,9 @@ export class ZoomManager {
   /** @type {HTMLElement | null} */
   #target = null
 
+  /** @type {ResizeObserver | null} */
+  #resizeObserver = null
+
   /** @type {number} */
   #scale = 1
 
@@ -118,9 +121,13 @@ export class ZoomManager {
     this.#container.style.touchAction = 'none'
     this.#applyTransform()
     this.#syncSwipeOwnership()
+    this.#observeResize(container, this.#target)
   }
 
   detach() {
+    const observer = this.#resizeObserver
+    this.#resizeObserver = null
+    observer?.disconnect()
     if (!this.#container) return
     this.#releasePointers()
 
@@ -234,6 +241,38 @@ export class ZoomManager {
 
   #localVector([a, b, c, d], x, y) {
     return [a*x + c*y, b*x + d*y]
+  }
+
+  #observeResize(container, target) {
+    const Observer = container.ownerDocument?.defaultView?.ResizeObserver
+    if (typeof Observer !== 'function') return
+    const readLayout = () => {
+      const { width, height } = container.getBoundingClientRect()
+      return [width, height, target.offsetWidth, target.offsetHeight]
+    }
+    let layout = readLayout()
+    const observer = new Observer(() => {
+      if (this.#resizeObserver !== observer || this.#container !== container || this.#target !== target ||
+          container.isConnected === false || target.isConnected === false) return
+      const next = readLayout()
+      // Hidden or not-yet-decoded content does not have usable pan bounds.
+      if (!next.every(value => Number.isFinite(value) && value > 0) || next.every((value, i) => value === layout[i])) return
+      layout = next
+      const x = this.#translateX, y = this.#translateY
+      this.#clampTranslation(this.#inverseParentTransform())
+      if (x !== this.#translateX || y !== this.#translateY) this.#applyTransform()
+      // Keep any live pan or pinch based on the newly clamped geometry.
+      if (this.#pointers.size) this.#rebaseGesture()
+    })
+    this.#resizeObserver = observer
+    try {
+      observer.observe(container)
+      observer.observe(target)
+    } catch (error) {
+      this.#resizeObserver = null
+      observer.disconnect()
+      throw error
+    }
   }
 
   #clampTranslation(inverse) {
