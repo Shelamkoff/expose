@@ -74,7 +74,14 @@ export function createAutoplay(options = {}) {
     if (active) return true
     active = true
     const c = ctx
-    schedule(c)
+    try {
+      schedule(c)
+    } catch (error) {
+      // A failed start must not claim playback without a timer.
+      active = false
+      session++
+      throw error
+    }
     c.toolbar.setToggleState('autoplay', true)
     showBar()
     c.emit('autoplay:start')

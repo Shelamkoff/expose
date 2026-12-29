@@ -622,3 +622,33 @@ test('rescheduling after a slide list change preserves navigation failures in th
     assert.deepEqual(report.mock.calls.map(call => call.arguments), [['Expose: autoplay navigation failed', failure]])
   } finally { autoplay.destroy() }
 })
+
+test('autoplay can retry after host timer registration fails', () => {
+  const failure = new Error('timer unavailable')
+  const timers = new Set()
+  let unavailable = true
+  const clock = {
+    setTimeout(callback) {
+      if (unavailable) throw failure
+      timers.add(callback)
+      return callback
+    },
+    clearTimeout(callback) { timers.delete(callback) },
+  }
+  const autoplay = createAutoplay()
+  autoplay.install({
+    options: { loop: true, ownerDocument: { defaultView: clock } },
+    isOpen: () => true,
+    getSlideCount: () => 2,
+    on() { return () => {} },
+    emit() {},
+    toolbar: { add() {}, remove() {}, setToggleState() {} },
+  })
+  try {
+    assert.throws(() => autoplay.start(), error => error === failure)
+    unavailable = false
+    assert.equal(autoplay.isActive(), false)
+    assert.equal(autoplay.start(), true)
+    assert.equal(timers.size, 1)
+  } finally { autoplay.destroy() }
+})
