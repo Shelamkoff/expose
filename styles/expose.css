@@ -301,21 +301,21 @@
   background: rgba(255, 255, 255, 0.15);
 }
 
-/* ── Adjust padding when thumbnails or captions present ── */
+/* ── Adjust padding for the actual, visible footer sections ── */
 .expose:has(.expose__thumbnails) .expose__slide {
-  padding-bottom: 100px;
+  padding-bottom: max(100px, calc(var(--expose-thumbnail-space, 0px) + 8px));
 }
 
 .expose:has(.expose__caption) .expose__slide {
-  padding-bottom: 80px;
+  padding-bottom: max(80px, calc(var(--expose-caption-space, 0px) + 8px));
 }
 
 .expose:has(.expose__thumbnails):has(.expose__caption) .expose__slide {
-  padding-bottom: 120px;
+  padding-bottom: max(120px, calc(var(--expose-thumbnail-space, 0px) + var(--expose-caption-space, 0px) + 8px));
 }
 
 .expose:has(.expose__thumbnails) .expose__caption {
-  bottom: 60px;
+  bottom: var(--expose-thumbnail-space, 60px);
 }
 
 /* ── Mobile responsive ── */
@@ -330,15 +330,15 @@
   }
 
   .expose:has(.expose__thumbnails) .expose__slide {
-    padding-bottom: 90px;
+    padding-bottom: max(90px, calc(var(--expose-thumbnail-space, 0px) + 8px));
   }
 
   .expose:has(.expose__caption) .expose__slide {
-    padding-bottom: 70px;
+    padding-bottom: max(70px, calc(var(--expose-caption-space, 0px) + 8px));
   }
 
   .expose:has(.expose__thumbnails):has(.expose__caption) .expose__slide {
-    padding-bottom: 110px;
+    padding-bottom: max(110px, calc(var(--expose-thumbnail-space, 0px) + var(--expose-caption-space, 0px) + 8px));
   }
 }
 

@@ -1,3 +1,5 @@
+import { createFooterSpace } from '../footerSpace.js'
+
 /**
  * Captions plugin — displays slide caption at the bottom.
  * @returns {import('../types').ExposePlugin}
@@ -9,6 +11,7 @@ export function createCaptions() {
   let unsubs = []
   /** @type {HTMLElement | null} */
   let captionEl = null
+  let footerSpace = null
 
   function update() {
     if (!captionEl || !ctx) return
@@ -19,6 +22,14 @@ export function createCaptions() {
     } else {
       captionEl.style.display = 'none'
     }
+    footerSpace?.update()
+  }
+
+  function removeCaption() {
+    footerSpace?.destroy()
+    footerSpace = null
+    captionEl?.remove()
+    captionEl = null
   }
 
   return {
@@ -35,23 +46,20 @@ export function createCaptions() {
           captionEl = (overlay.ownerDocument ?? globalThis.document).createElement('div')
           captionEl.className = 'expose__caption'
           overlay.appendChild(captionEl)
+          footerSpace = createFooterSpace(overlay, captionEl, '--expose-caption-space')
           update()
         }),
 
         context.on('slide:change', update),
 
-        context.on('close', () => {
-          captionEl?.remove()
-          captionEl = null
-        }),
+        context.on('close', removeCaption),
       )
     },
 
     destroy() {
       unsubs.forEach(fn => fn())
       unsubs = []
-      captionEl?.remove()
-      captionEl = null
+      removeCaption()
       ctx = null
     },
   }

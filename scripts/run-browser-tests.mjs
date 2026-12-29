@@ -82,6 +82,131 @@ try {
   }
   console.log('Browser lifecycle passed:', result)
 
+  // Caption and configurable thumbnails must reserve the real footer space
+  // rather than cover the media or one another on narrow layouts.
+  const footerPage = await newFixturePage(browser, { viewport: { width: 800, height: 600 }, reducedMotion: 'reduce' })
+  const footerUrl = `http://${host}:${port}/__expose_footer_layout__`
+  await footerPage.route(footerUrl, route => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+    <link rel="stylesheet" href="/styles/expose.css">
+    <script type="importmap">{"imports":{"@shelamkoff/event-bus":"/node_modules/@shelamkoff/event-bus/dist/index.js"}}</script>` }))
+  const footerErrors = []
+  footerPage.on('pageerror', error => footerErrors.push(error.message))
+  try {
+    await footerPage.goto(footerUrl)
+    await footerPage.evaluate(async () => {
+      const { Expose, createThumbnails, createCaptions } = await import('/src/index.js')
+      const canvas = document.createElement('canvas')
+      canvas.width = 300; canvas.height = 1000
+      const context = canvas.getContext('2d')
+      context.fillStyle = '#d00'; context.fillRect(0, 0, canvas.width, canvas.height)
+      context.fillStyle = '#06e'; context.fillRect(0, 800, canvas.width, 200)
+      const source = canvas.toDataURL()
+      const longCaption = 'A longer synthetic caption illustrating responsive wrapping without external media. The caption should remain above the thumbnail strip and should not cover the image or its navigation controls.'
+      const records = new Map()
+      let delivered = 0
+      const NativeObserver = window.ResizeObserver
+      window.ResizeObserver = class extends NativeObserver {
+        constructor(callback) { super((...args) => { delivered++; callback(...args) }) }
+        observe(target, ...args) { records.set(this, target); return super.observe(target, ...args) }
+        disconnect() { records.delete(this); super.disconnect() }
+      }
+      const sample = () => {
+        const overlay = document.querySelector('.expose'), strip = overlay.querySelector('.expose__thumbnails')
+        const img = overlay.querySelector('.expose__slide:not([style*="display: none"]) .expose__image')
+        const caption = overlay.querySelector('.expose__caption'), r = overlay.getBoundingClientRect()
+        const i = img.getBoundingClientRect(), t = strip.getBoundingClientRect()
+        const c = caption?.getClientRects().length ? caption.getBoundingClientRect() : null
+        const thumb = strip.querySelector('.expose__thumb--active').getBoundingClientRect()
+        const hit = document.elementFromPoint(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2)
+        return {
+          imageBottom: i.bottom, imageTop: i.top, imageHeight: i.height,
+          stripTop: t.top, stripHeight: t.height, captionTop: c?.top ?? null,
+          captionBottom: c?.bottom ?? null, captionHeight: c?.height ?? 0,
+          visible: i.top >= r.top - 1 && i.bottom <= r.bottom + 1 && i.height > 0,
+          thumbHit: hit?.classList.contains('expose__thumb') ?? false,
+          noOverlap: i.bottom <= Math.min(t.top, c?.top ?? t.top) + .5 && (!c || c.bottom <= t.top + .5),
+        }
+      }
+      const slides = (kind = 'mixed') => Array.from({ length: 10 }, (_, index) => ({
+        src: source, alt: `Synthetic image ${index + 1}`,
+        caption: kind === 'long' ? longCaption : kind === 'short' ? 'Synthetic caption'
+          : kind === 'mixed' ? (index === 0 ? 'Synthetic caption' : index === 1 ? longCaption : '') : '',
+      }))
+      window.footerFixture = { sample, slides, records, deliveries: () => delivered, create(height, kind) {
+        return new Expose(slides(kind), { animation: 'none', preload: 0,
+          plugins: [createThumbnails({ width: 60, height }), ...(kind === 'none' ? [] : [createCaptions()])] })
+      } }
+    })
+    const failures = []
+    let footerCases = 0
+    for (const viewport of [{ width: 320, height: 568 }, { width: 375, height: 667 }, { width: 768, height: 500 }, { width: 1280, height: 720 }]) {
+      await footerPage.setViewportSize(viewport)
+      for (const height of [45, 90, 120]) for (const kind of ['none', 'short', 'long']) {
+        const result = await footerPage.evaluate(async ({ height, kind }) => {
+          const { create, sample, records } = window.footerFixture
+          const gallery = create(height, kind)
+          try {
+            await gallery.open(4)
+            await document.querySelector('.expose__image').decode()
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+            return sample()
+          } finally { gallery.destroy() }
+        }, { height, kind })
+        if (!result.noOverlap || !result.visible || !result.thumbHit) failures.push({ viewport, height, kind, result })
+        footerCases++
+      }
+    }
+    if (failures.length) throw new Error(`Footer overlaps in ${failures.length}/${footerCases} cases: ${JSON.stringify(failures[0])}`)
+    // The same gallery must follow current text, layout changes, and later
+    // CSS changes, without keeping measurements or observers from its old overlay.
+    await footerPage.evaluate(async () => {
+      const f = window.footerFixture; f.gallery = f.create(120, 'mixed'); await f.gallery.open()
+      f.oldOverlay = document.querySelector('.expose')
+      await document.querySelector('.expose__image').decode()
+    })
+    await footerPage.waitForFunction(() => window.footerFixture.sample().noOverlap)
+    await footerPage.evaluate(() => window.footerFixture.gallery.goTo(1))
+    await footerPage.setViewportSize({ width: 320, height: 568 })
+    await footerPage.waitForFunction(() => window.footerFixture.sample().noOverlap)
+    const beforeResize = await footerPage.evaluate(() => window.footerFixture.sample())
+    await footerPage.evaluate(() => { document.querySelector('.expose__caption').style.fontSize = '18px' })
+    await footerPage.waitForFunction(oldHeight => {
+      const result = window.footerFixture.sample(); return result.captionHeight > oldHeight && result.noOverlap
+    }, beforeResize.captionHeight)
+    const beforeThumbHeight = await footerPage.evaluate(() => window.footerFixture.sample())
+    // Height-only changes reuse the existing strip observer even when the
+    // horizontal viewport is unchanged.
+    await footerPage.evaluate(() => {
+      for (const thumb of document.querySelectorAll('.expose__thumb')) thumb.style.height = '150px'
+    })
+    await footerPage.waitForFunction(oldHeight => {
+      const result = window.footerFixture.sample(); return result.stripHeight > oldHeight && result.noOverlap
+    }, beforeThumbHeight.stripHeight)
+    const idleDeliveries = await footerPage.evaluate(async () => {
+      const f = window.footerFixture, frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+      await frame(); await frame(); await frame()
+      const before = f.deliveries()
+      for (let n = 0; n < 6; n++) await frame()
+      return f.deliveries() - before
+    })
+    if (idleDeliveries) throw new Error(`Footer layout did not settle: ${idleDeliveries} idle resize deliveries`)
+    const long = await footerPage.evaluate(() => window.footerFixture.sample())
+    await footerPage.evaluate(() => window.footerFixture.gallery.goTo(2))
+    await footerPage.waitForFunction(oldHeight => {
+      const result = window.footerFixture.sample(); return result.captionHeight === 0 && result.imageHeight > oldHeight && result.noOverlap
+    }, long.imageHeight)
+    const retired = await footerPage.evaluate(async () => {
+      const f = window.footerFixture; await f.gallery.close()
+      const closed = { observers: f.records.size, styles: f.oldOverlay.style.cssText }
+      await f.gallery.open(1); await document.querySelector('.expose__image').decode(); return closed
+    })
+    if (retired.observers || /--expose-(caption|thumbnail)-space/.test(retired.styles)) throw new Error(`Footer measurements survived close: ${JSON.stringify(retired)}`)
+    await footerPage.waitForFunction(() => window.footerFixture.sample().noOverlap)
+    const remaining = await footerPage.evaluate(() => { const f = window.footerFixture; f.gallery.destroy(); return f.records.size })
+    if (remaining || footerErrors.length) throw new Error(`Footer ownership failed: observers=${remaining} ${footerErrors.join('; ')}`)
+    console.log(`Responsive footer passed: ${footerCases} native geometry cases plus resize, current caption and cleanup`)
+  } finally { await footerPage.close() }
+
   // Transform state belongs to the committed collection, not the listener's
   // position in the public event sequence. Commands from those callbacks
   // must operate on the new collection and survive subsequent publication.

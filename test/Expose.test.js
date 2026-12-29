@@ -15,11 +15,12 @@ class Element {
     this.dataset = {}
     this.attributes = new Map()
     this.handlers = new Map()
+    const propertyName = property => property.startsWith('--') ? property : property.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())
     this.style = {
-      removeProperty(property) {
-        const name = property.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())
-        this[name] = ''
-      },
+      getPropertyValue(property) { return this[propertyName(property)] ?? '' },
+      getPropertyPriority() { return '' },
+      setProperty(property, value) { this[propertyName(property)] = value },
+      removeProperty(property) { this[propertyName(property)] = '' },
     }
     this.classList = {
       add: name => { this.className += ' ' + name },
@@ -64,7 +65,7 @@ class Element {
     event.target ??= this
     for (const handler of this.handlers.get(event.type) ?? []) handler(event)
   }
-  get offsetHeight() { return 100 }
+  get offsetHeight() { return this.style.display === 'none' ? 0 : 100 }
   get offsetWidth() { return 100 }
   get offsetParent() { return this.parentElement }
   getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 } }

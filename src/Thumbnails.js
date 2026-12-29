@@ -5,7 +5,7 @@ import { SlideRenderer } from './SlideRenderer.js'
  * Supports click navigation and auto-scroll to active item.
  */
 export class Thumbnails {
-  /** @type {{ goTo(index: number): void }} */
+  /** @type {{ goTo(index: number): void, onResize?(): void }} */
   #callbacks
 
   /** @type {HTMLElement} */
@@ -62,7 +62,7 @@ export class Thumbnails {
   }
 
   /**
-   * @param {{ goTo(index: number): void }} callbacks
+   * @param {{ goTo(index: number): void, onResize?(): void }} callbacks
    * @param {{ thumbnailWidth?: number, thumbnailHeight?: number, ownerDocument?: Document }} options
    */
   constructor(callbacks, options) {
@@ -212,6 +212,9 @@ export class Thumbnails {
     const Observer = this.#el.ownerDocument.defaultView?.ResizeObserver
     if (typeof Observer !== 'function') return
     const observer = new Observer(() => {
+      if (this.#resizeObserver !== observer || !this.#el.isConnected) return
+      // Footer height may change even if the horizontal viewport did not.
+      this.#callbacks.onResize?.()
       if (this.#resizeObserver !== observer || !this.#el.isConnected) return
       const width = this.#el.getBoundingClientRect().width
       if (width === this.#viewportWidth) return

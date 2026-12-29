@@ -1,4 +1,5 @@
 import { Thumbnails } from '../Thumbnails.js'
+import { createFooterSpace } from '../footerSpace.js'
 
 /**
  * Thumbnails plugin — thumbnail strip at the bottom.
@@ -15,6 +16,7 @@ export function createThumbnails(options = {}) {
   let unsubs = []
   /** @type {import('../Thumbnails.js').Thumbnails | null} */
   let thumbnails = null
+  let footerSpace = null
 
   const width = options.width ?? 60
   const height = options.height ?? 45
@@ -34,7 +36,10 @@ export function createThumbnails(options = {}) {
           if (!overlay || !context.isOpen()) return
 
           const strip = new Thumbnails(
-            { goTo: (index) => context.goTo(index) },
+            {
+              goTo: (index) => context.goTo(index),
+              onResize: () => { if (thumbnails === strip) footerSpace?.update() },
+            },
             { thumbnailWidth: width, thumbnailHeight: height, ownerDocument: overlay.ownerDocument },
           )
           thumbnails = strip
@@ -46,6 +51,7 @@ export function createThumbnails(options = {}) {
           // Measure the selected thumbnail only after the strip is mounted.
           overlay.appendChild(strip.element)
           if (thumbnails === strip && context.isOpen() && context.getOverlay() === overlay) {
+            footerSpace = createFooterSpace(overlay, strip.element, '--expose-thumbnail-space', { observe: false })
             strip.setActive(context.getIndex())
           }
         }),
@@ -60,12 +66,15 @@ export function createThumbnails(options = {}) {
           if (strip && context) {
             strip.build(context.getSlides())
             if (thumbnails === strip && ctx === context && context.isOpen()) {
+              footerSpace?.update()
               strip.setActive(context.getIndex(), { preserveFocus: true })
             }
           }
         }),
 
         context.on('close', () => {
+          footerSpace?.destroy()
+          footerSpace = null
           thumbnails?.destroy()
           thumbnails = null
         }),
@@ -75,6 +84,8 @@ export function createThumbnails(options = {}) {
     destroy() {
       unsubs.forEach(fn => fn())
       unsubs = []
+      footerSpace?.destroy()
+      footerSpace = null
       thumbnails?.destroy()
       thumbnails = null
       ctx = null
