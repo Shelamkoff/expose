@@ -1031,7 +1031,10 @@ export class Expose {
     guard.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none'
     guard.addEventListener('focus', () => {
       if (lastItem(modalState(document).instances) !== this) return
-      const last = lastItem(this.#focusableElements())
+      const focusable = this.#focusableElements()
+      // Backwards navigation from the first ordinary tab stop enters the
+      // positive-tabindex segment before wrapping to the final control.
+      const last = lastItem(focusable.filter(element => element.tabIndex > 0)) ?? lastItem(focusable)
       ;(last ?? this.#overlay).focus({ preventScroll: true })
     }, { signal })
     signal.addEventListener('abort', () => guard.remove(), { once: true })
@@ -1102,6 +1105,12 @@ export class Expose {
       // actual visibility rather than relying on that DOM property.
       const style = document.defaultView?.getComputedStyle(element) ?? globalThis.getComputedStyle(element)
       return style.visibility === 'visible'
+    }).sort((a, b) => {
+      const positiveA = a.tabIndex > 0
+      const positiveB = b.tabIndex > 0
+      if (positiveA && positiveB) return a.tabIndex - b.tabIndex
+      if (positiveA !== positiveB) return positiveA ? -1 : 1
+      return 0 // Stable DOM order for equal or ordinary tab indices.
     })
   }
 
@@ -1129,11 +1138,56 @@ export class Expose {
     }
     const first = focusable[0]
     const last = lastItem(focusable)
-    if (!this.#overlay.contains(document.activeElement)) {
+    const active = document.activeElement
+    if (!this.#overlay.contains(active)) {
       event.preventDefault()
       ;(event.shiftKey ? last : first).focus()
-    } else if (event.shiftKey && (document.activeElement === this.#overlay
-      || (document.activeElement === first && this.#canWrapBefore(first)))) {
+      return
+    }
+
+    const positive = focusable.filter(element => element.tabIndex > 0)
+    if (positive.length) {
+      const index = positive.indexOf(active)
+      const firstOrdinary = focusable[positive.length]
+      if (active === this.#overlay) {
+        event.preventDefault()
+        ;(event.shiftKey ? last : first).focus()
+        return
+      }
+      if (index >= 0) {
+        if (event.shiftKey || index < positive.length - 1) {
+          event.preventDefault()
+          ;(event.shiftKey ? positive[index - 1] ?? last : positive[index + 1]).focus()
+          return
+        }
+        // The browser would continue through the surrounding document's
+        // zero-tabindex controls. Start at the dialog's ordinary sequence.
+        if (firstOrdinary && this.#canWrapBefore(firstOrdinary)) {
+          event.preventDefault()
+          firstOrdinary.focus()
+        } else {
+          // Native traversal must reach shadow or iframe contents that are
+          // absent from the outer document's focusable-element query.
+          const overlay = this.#overlay
+          overlay.tabIndex = 0
+          overlay.focus({ preventScroll: true })
+          const view = document.defaultView ?? globalThis
+          view.setTimeout(() => { if (overlay.tabIndex === 0) overlay.tabIndex = -1 }, 0)
+        }
+        return
+      }
+      if (event.shiftKey && active === firstOrdinary && this.#canWrapBefore(firstOrdinary)) {
+        event.preventDefault()
+        lastItem(positive).focus()
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault()
+        first.focus()
+      }
+      return
+    }
+
+    if (event.shiftKey && (active === this.#overlay
+      || (active === first && this.#canWrapBefore(first)))) {
       event.preventDefault()
       last.focus()
     } else if (!event.shiftKey && document.activeElement === last) {

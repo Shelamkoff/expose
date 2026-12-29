@@ -153,6 +153,80 @@ try {
   }
   console.log('Keyboard focus wraps through Shadow DOM and iframe slides')
 
+  // Positive tabindex is a separate native navigation order, not DOM order.
+  // Exercise actual browser Tab defaults, including mixed custom content and
+  // a focusable host outside the modal that must never enter its cycle.
+  for (const { order, nested } of [
+    { order: [0, 0, 0], nested: '' },
+    { order: [2, 0, 1], nested: '' },
+    { order: [0, 2, 1], nested: '' },
+    { order: [2, 2, 0], nested: '' },
+    { order: [1, 2, 0], nested: 'shadow' },
+    { order: [2, 0, 1], nested: 'iframe' },
+  ]) {
+    await page.evaluate(async ({ order, nested, frameUrl }) => {
+      const { Expose } = await import('/src/index.js')
+      const hostControl = document.createElement('button')
+      hostControl.id = 'positive-tab-host'
+      hostControl.tabIndex = 1
+      hostControl.textContent = 'Outside the gallery'
+      document.body.append(hostControl)
+      document.querySelector('#focus-origin').focus()
+      const src = doc => {
+        const wrapper = doc.createElement('section')
+        if (nested === 'shadow') {
+          const host = doc.createElement('article')
+          const input = doc.createElement('input')
+          input.setAttribute('aria-label', 'Nested input')
+          host.attachShadow({ mode: 'open' }).appendChild(input)
+          wrapper.appendChild(host)
+        } else if (nested === 'iframe') {
+          const frame = doc.createElement('iframe')
+          frame.src = frameUrl
+          frame.title = 'Nested frame'
+          wrapper.appendChild(frame)
+        }
+        order.forEach((tabIndex, index) => {
+          const button = doc.createElement('button')
+          button.tabIndex = tabIndex
+          button.textContent = `Custom ${index}`
+          wrapper.appendChild(button)
+        })
+        return wrapper
+      }
+      window.positiveTabGallery = new Expose([{ src }], { animation: 'none', navigation: false })
+      await window.positiveTabGallery.open()
+    }, { order, nested, frameUrl })
+    try {
+      const indexes = order.map((_, index) => index)
+      const positive = indexes.filter(index => order[index] > 0).sort((a, b) => order[a] - order[b])
+      const zero = indexes.filter(index => order[index] === 0)
+      const controls = positive.map(index => page.getByRole('button', { name: `Custom ${index}`, exact: true }))
+      if (nested === 'shadow') controls.push(page.getByRole('textbox', { name: 'Nested input' }))
+      if (nested === 'iframe') {
+        const input = page.frameLocator('.expose iframe').getByRole('textbox', { name: 'Slide input' })
+        await input.waitFor()
+        controls.push(input)
+      }
+      controls.push(...zero.map(index => page.getByRole('button', { name: `Custom ${index}`, exact: true })))
+      controls.push(page.getByRole('button', { name: 'Close', exact: true }))
+      for (const [key, sequence] of [['Tab', [...controls, ...controls, controls[0]]], ['Shift+Tab', controls.toReversed()]]) {
+        for (const target of sequence) {
+          await page.keyboard.press(key)
+          if (!await target.evaluate(el => el.matches(':focus'))) {
+            throw new Error(`tabindex ${order.join(',')} nested=${nested}: ${key} skipped ${target}; active=${await page.evaluate(() => document.activeElement?.textContent)}`)
+          }
+        }
+      }
+    } finally {
+      await page.evaluate(() => { window.positiveTabGallery.destroy(); document.querySelector('#positive-tab-host')?.remove() })
+    }
+    if (!await page.locator('#focus-origin').evaluate(el => el.matches(':focus'))) {
+      throw new Error('Custom tabindex gallery did not restore host focus')
+    }
+  }
+  console.log('Custom positive tabindex order stays inside the gallery')
+
   await page.evaluate(async () => {
     const { Expose } = await import('/src/index.js')
     const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR42mNk+M/wHwAF/gL+Av7lWQAAAABJRU5ErkJggg=='
