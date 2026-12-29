@@ -203,7 +203,7 @@ Invalid option and slide shapes throw synchronously during construction or mutat
 | `on` / `off` / `once` | subscription API | Manages event handlers; `on` and `once` return unsubscribe functions. |
 | `destroy()` | `void` | Permanently releases animations, plugins, overlay DOM, scroll lock, and listeners. |
 
-Slide mutations are supported while open, except during closing and the guarded removal case above. Do not use the instance after `destroy()`.
+Slide mutations are supported while open, except during closing and the guarded removal case above. During `setSlides()`, the replacement publishes its valid selected slide before navigation requested by renderer cleanup or slide-loading callbacks. A nested replacement or closing discards obsolete navigation. Do not use the instance after `destroy()`.
 
 Multiple galleries share a reference-counted body scroll lock. Only the topmost open gallery handles global keyboard input, and focus is restored to the original host element after the final gallery closes. If navigation or a collection mutation hides or removes a focused slide control, focus returns to the dialog unless the selected content retains it or the application has moved it to another control.
 

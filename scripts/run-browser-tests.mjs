@@ -682,6 +682,105 @@ try {
   console.log('Retired custom slide controls retain modal focus through navigation, removal and replacement')
 
 
+  await page.evaluate(async () => {
+    const { Expose, createAutoplay, createCaptions } = await import('/src/index.js')
+    const make = caption => ({
+      caption,
+      src: doc => {
+        const element = doc.createElement('button')
+        element.dataset.id = caption
+        element.textContent = caption
+        return element
+      },
+    })
+    const visible = () => [...document.querySelectorAll('.expose__slide')]
+      .filter(el => el.getClientRects().length > 0).map(el => el.querySelector('button')?.dataset.id)
+    const assertSnapshots = (actual, expected) => {
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+        throw new Error('Collection cleanup navigation publication: ' + JSON.stringify({ actual, expected }))
+      }
+    }
+    for (const preload of [0, 1]) {
+      let gallery, continued, cleanups = 0
+      const retired = {
+        caption: 'old',
+        src: doc => {
+          const element = doc.createElement('button')
+          element.dataset.id = 'old'
+          return { element, destroy() { cleanups++; continued = gallery.goTo(1) } }
+        },
+      }
+      const autoplay = createAutoplay({ interval: 60000 })
+      gallery = new Expose([retired, make('old-next')], {
+        animation: 'none', preload, loop: false, plugins: [createCaptions(), autoplay],
+      })
+      const snapshots = []
+      const record = (event, index, caption) => snapshots.push([
+        event, index, caption, gallery.getIndex(), document.querySelector('.expose__caption').textContent,
+        visible(), autoplay.isActive(),
+      ])
+      gallery.on('slide:change', ({ index, slide }) => record('slide', index, slide.caption))
+      gallery.on('slides:change', () => record('slides', gallery.getIndex(), gallery.getSlide().caption))
+      try {
+        await gallery.open()
+        if (!autoplay.start()) throw new Error('Autoplay did not start')
+        document.querySelector('[data-id="old"]').focus()
+        gallery.setSlides([make('new0'), make('new1'), make('new2')])
+        if (gallery.getIndex() !== 0 || document.activeElement !== document.querySelector('.expose')) {
+          throw new Error('Replacement did not commit and repair modal focus before navigation')
+        }
+        await continued
+        assertSnapshots(snapshots, [
+          ['slide', 0, 'new0', 0, 'new0', ['new0'], true],
+          ['slides', 0, 'new0', 0, 'new0', ['new0'], true],
+          ['slide', 1, 'new1', 1, 'new1', ['new1'], true],
+        ])
+        if (cleanups !== 1) throw new Error('Retired renderer released more than once')
+      } finally { gallery.destroy() }
+    }
+
+    for (const supersede of ['replace', 'close']) {
+      let gallery, continued, closing
+      const host = document.querySelector('#focus-origin')
+      host.focus()
+      const retired = {
+        src: doc => {
+          const element = doc.createElement('button')
+          element.dataset.id = 'old'
+          return {
+            element,
+            destroy() {
+              continued = gallery.goTo(1)
+              if (supersede === 'replace') gallery.setSlides([make('latest')])
+              else closing = gallery.close()
+            },
+          }
+        },
+      }
+      gallery = new Expose([retired], { animation: 'none', preload: 0, plugins: [createCaptions()] })
+      const snapshots = []
+      gallery.on('slide:change', ({ slide }) => snapshots.push([
+        slide.caption, visible(), document.querySelector('.expose__caption')?.textContent,
+      ]))
+      try {
+        await gallery.open()
+        document.querySelector('[data-id="old"]').focus()
+        gallery.setSlides([make('first'), make('next')])
+        await continued
+        if (closing) await closing
+        if (supersede === 'replace') {
+          assertSnapshots(snapshots, [['latest', ['latest'], 'latest']])
+          if (document.activeElement !== document.querySelector('.expose')) throw new Error('Nested replacement lost modal focus')
+        } else {
+          assertSnapshots(snapshots, [])
+          if (gallery.isOpen() || document.activeElement !== host) throw new Error('Nested close lost host focus')
+        }
+      } finally { gallery.destroy() }
+    }
+  })
+  console.log('Renderer cleanup navigation waits for replacement publication and respects nested supersession')
+
+
   const strict = await newFixturePage(browser)
   const strictErrors = []
   strict.on('pageerror', error => strictErrors.push(error.message))

@@ -1706,3 +1706,123 @@ test('reused custom content restores its live focused control, or the dialog if 
     }
   } finally { Element.prototype.remove = remove }
 }))
+
+for (const preload of [0, 1]) {
+  test(`collection cleanup navigation publishes replacement before advancing (preload ${preload})`, async () => withDOM(async ({ document }) => {
+    let gallery, continued, cleanups = 0
+    const make = caption => ({
+      caption,
+      src: () => {
+        const element = document.createElement('article')
+        element.dataset.id = caption
+        return element
+      },
+    })
+    const retired = {
+      caption: 'old',
+      src: () => {
+        const element = document.createElement('article')
+        element.dataset.id = 'old'
+        return {
+          element,
+          destroy() {
+            cleanups++
+            continued = gallery.goTo(1)
+          },
+        }
+      },
+    }
+    const autoplay = createAutoplay({ interval: 60000 })
+    gallery = new Expose([retired, make('old-next')], {
+      animation: 'none', preload, loop: false, plugins: [createCaptions(), autoplay],
+    })
+    const observations = []
+    const observe = (event, index, caption) => {
+      const visible = document.querySelectorAll('.expose__slide')
+        .filter(el => el.style.display !== 'none').map(el => el.querySelector('article')?.dataset.id)
+      observations.push([event, index, caption, gallery.getIndex(),
+        document.querySelector('.expose__caption').textContent, visible, autoplay.isActive()])
+    }
+    gallery.on('slide:change', ({ index, slide }) => observe('slide', index, slide.caption))
+    gallery.on('slides:change', () => observe('slides', gallery.getIndex(), gallery.getSlide().caption))
+    try {
+      await gallery.open(0)
+      assert.equal(autoplay.start(), true)
+      gallery.setSlides([make('new0'), make('new1'), make('new2')])
+      assert.equal(gallery.getIndex(), 0, 'replacement must commit before cleanup-requested navigation')
+      await continued
+      assert.equal(cleanups, 1)
+      assert.equal(gallery.getIndex(), 1)
+      assert.deepEqual(observations, [
+        ['slide', 0, 'new0', 0, 'new0', ['new0'], true],
+        ['slides', 0, 'new0', 0, 'new0', ['new0'], true],
+        ['slide', 1, 'new1', 1, 'new1', ['new1'], true],
+      ])
+    } finally { gallery.destroy() }
+  }))
+}
+
+test('cleanup navigation observes the clamped selection of a shorter replacement', async () => withDOM(async ({ document }) => {
+  let gallery, continued, observedIndex
+  const retired = {
+    src: () => ({
+      element: document.createElement('article'),
+      destroy() {
+        observedIndex = gallery.getIndex()
+        continued = gallery.goTo(0)
+      },
+    }),
+  }
+  const replacement = [{ src: '/first.jpg' }, { src: '/second.jpg' }]
+  gallery = new Expose([{ src: '/old-first.jpg' }, { src: '/old-second.jpg' }, retired], {
+    animation: 'none', preload: 0, loop: false,
+  })
+  const changes = []
+  gallery.on('slide:change', ({ index, slide }) => changes.push([index, slide.src]))
+  try {
+    await gallery.open(2)
+    gallery.setSlides(replacement)
+    assert.equal(observedIndex, 1)
+    assert.equal(gallery.getSlide(), replacement[1])
+    await continued
+    assert.deepEqual(changes, [[1, '/second.jpg'], [0, '/first.jpg']])
+    assert.equal(gallery.getSlide(), replacement[0])
+  } finally { gallery.destroy() }
+}))
+
+for (const supersede of ['replace', 'close']) {
+  test('cleanup-requested navigation cannot publish after nested ' + supersede, async () => withDOM(async ({ document }) => {
+    let gallery, continued, closing
+    const latest = { src: '/latest.jpg', caption: 'latest' }
+    const retired = {
+      src: () => ({
+        element: document.createElement('article'),
+        destroy() {
+          continued = gallery.goTo(1)
+          if (supersede === 'replace') gallery.setSlides([latest])
+          else closing = gallery.close()
+        },
+      }),
+    }
+    gallery = new Expose([retired], { animation: 'none', preload: 0, plugins: [createCaptions()] })
+    const changes = []
+    gallery.on('slide:change', ({ slide }) => {
+      const visible = document.querySelectorAll('.expose__slide').filter(el => el.style.display !== 'none')
+      changes.push([slide.src, visible.length, document.querySelector('.expose__caption')?.textContent])
+    })
+    try {
+      await gallery.open()
+      gallery.setSlides([{ src: '/first.jpg' }, { src: '/second.jpg' }])
+      await continued
+      if (closing) await closing
+      if (supersede === 'replace') {
+        assert.equal(gallery.getSlide(), latest)
+        assert.deepEqual(changes, [['/latest.jpg', 1, 'latest']])
+      } else {
+        assert.equal(gallery.isOpen(), false)
+        assert.deepEqual(changes, [])
+        assert.equal(document.querySelector('.expose'), null)
+      }
+    } finally { gallery.destroy() }
+  }))
+}

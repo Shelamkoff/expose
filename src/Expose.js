@@ -787,30 +787,46 @@ export class Expose {
         ? -1 : Math.min(this.#currentIndex, this.#slides.length - 1)
     }
     if (this.#isOpen) {
-      // A teardown, slide:load, or change handler can replace the collection
-      // again. Obsolete generations must not touch DOM or dispatch events.
-      const generation = ++this.#lifecycleVersion
-      const isCurrent = () => !this.#destroyed && this.#isOpen && !this.#closing
-        && this.#slideContainer !== null && this.#lifecycleVersion === generation
-      const retiredFocus = this.#focusedSlideControl()
-      this.#animationController?.abort()
-      this.#animationController = null
-      this.#isAnimating = false
-      this.#clearSlideElements()
-      if (!isCurrent()) return
-      this.#slideContainer.style.removeProperty('perspective')
-      if (this.#slides.length === 0) {
-        this.#currentIndex = -1
-        this.#events.emit('slides:change', { slides: [] })
-        // An empty replacement is an explicit close request. A listener
-        // may append another slide synchronously, but that must not leave an
-        // open overlay with currentIndex = -1 and no visible slide.
-        if (isCurrent()) void this.close()
-        return
+      // Reentrant navigation must observe the replacement before advancing,
+      // including requests made by renderer cleanup, not only slide:load.
+      const publishing = this.#publishingSlide
+      this.#publishingSlide = true
+      try {
+        // A teardown, slide:load, or change handler can replace the collection
+        // again. Obsolete generations must not touch DOM or dispatch events.
+        const generation = ++this.#lifecycleVersion
+        const isCurrent = () => !this.#destroyed && this.#isOpen && !this.#closing
+          && this.#slideContainer !== null && this.#lifecycleVersion === generation
+        const retiredFocus = this.#focusedSlideControl()
+        // The descriptors are already replaced: expose their valid selection
+        // while cleanup runs so a deferred navigation uses the same indices.
+        this.#currentIndex = this.#slides.length === 0
+          ? -1 : Math.max(0, Math.min(this.#currentIndex, this.#slides.length - 1))
+        this.#animationController?.abort()
+        if (!isCurrent()) return
+        this.#animationController = null
+        this.#isAnimating = false
+        // Unpublish outgoing content before calling any teardown. A nested
+        // replacement may publish its selection while these nodes still exist.
+        this.#showSlide(-1)
+        this.#clearSlideElements()
+        if (!isCurrent()) return
+        this.#slideContainer.style.removeProperty('perspective')
+        if (this.#slides.length === 0) {
+          this.#currentIndex = -1
+          this.#events.emit('slides:change', { slides: [] })
+          // An empty replacement is an explicit close request. A listener
+          // may append another slide synchronously, but that must not leave an
+          // open overlay with currentIndex = -1 and no visible slide.
+          if (isCurrent()) void this.close()
+          return
+        }
+        this.#currentIndex = Math.max(0, Math.min(this.#currentIndex, this.#slides.length - 1))
+        this.#publishSlide(generation, true, undefined, retiredFocus)
+        if (!isCurrent()) return
+      } finally {
+        this.#publishingSlide = publishing
       }
-      this.#currentIndex = Math.max(0, Math.min(this.#currentIndex, this.#slides.length - 1))
-      this.#publishSlide(generation, true, undefined, retiredFocus)
-      if (!isCurrent()) return
     }
     this.#events.emit('slides:change', { slides: this.getSlides() })
   }
