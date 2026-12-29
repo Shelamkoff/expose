@@ -1547,3 +1547,32 @@ test('a late fullscreen grant releases only the overlay that requested it', asyn
     }
   } finally { gallery.destroy() }
 }))
+
+test('finite navigation keeps keyboard focus inside the modal when an arrow disappears', async () => withDOM(async ({ document, button }) => {
+  const gallery = new Expose(slides(2), { loop: false, animation: 'none' })
+  try {
+    await gallery.open(0)
+    const overlay = document.querySelector('.expose')
+    const previous = overlay.querySelector('.expose__nav--prev')
+    const next = overlay.querySelector('.expose__nav--next')
+    assert.equal(previous.style.display, 'none')
+    next.focus()
+    await gallery.next()
+    assert.equal(next.style.display, 'none')
+    assert.equal(document.activeElement, previous)
+
+    previous.focus()
+    await gallery.prev()
+    assert.equal(previous.style.display, 'none')
+    assert.equal(document.activeElement, next)
+
+    gallery.removeSlide(1)
+    assert.equal(next.isConnected, false)
+    assert.equal(document.activeElement, overlay)
+
+    gallery.addSlide({ src: '/replacement.jpg' })
+    button.focus()
+    gallery.removeSlide(1)
+    assert.equal(document.activeElement, button, 'do not steal a newer host focus')
+  } finally { gallery.destroy() }
+}))

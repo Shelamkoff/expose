@@ -1067,10 +1067,13 @@ export class Expose {
   #syncNavigation() {
     if (!this.#overlay) return
     if (!this.#options.navigation || this.#slides.length <= 1) {
+      const focused = this.#document.activeElement
+      const arrowFocused = focused && (focused === this.#navPrev || focused === this.#navNext)
       this.#navPrev?.remove()
       this.#navNext?.remove()
       this.#navPrev = null
       this.#navNext = null
+      if (arrowFocused) this.#repairNavigationFocus(focused)
       return
     }
     if (!this.#navPrev) {
@@ -1423,12 +1426,31 @@ export class Expose {
     if (!slide) return
     this.#toolbar.updateCounter(this.#currentIndex, this.#slides.length)
     this.#toolbar.updateVisibility(slide)
+    if (!this.#overlay || this.#closing || this.#destroyed) return
 
     // Navigation arrows visibility (only relevant when loop is off)
     if (!this.#options.loop) {
-      if (this.#navPrev) this.#navPrev.style.display = this.#currentIndex <= 0 ? 'none' : ''
-      if (this.#navNext) this.#navNext.style.display = this.#currentIndex >= this.#slides.length - 1 ? 'none' : ''
+      const focused = this.#document.activeElement
+      const showPrevious = this.#currentIndex > 0
+      const showNext = this.#currentIndex < this.#slides.length - 1
+      if (this.#navPrev) this.#navPrev.style.display = showPrevious ? '' : 'none'
+      if (this.#navNext) this.#navNext.style.display = showNext ? '' : 'none'
+      if (focused && focused === this.#navPrev && !showPrevious) {
+        this.#repairNavigationFocus(focused, showNext ? this.#navNext : null)
+      } else if (focused && focused === this.#navNext && !showNext) {
+        this.#repairNavigationFocus(focused, showPrevious ? this.#navPrev : null)
+      }
     }
+  }
+
+  #repairNavigationFocus(focused, replacement = null) {
+    const document = this.#document
+    // CSS hiding or DOM removal can blur a focused arrow to the body.
+    // Avoid stealing focus from a newer modal or host focus handler.
+    if (!focused || !this.#overlay || this.#closing || lastItem(modalState(document).instances) !== this) return
+    const active = document.activeElement
+    if (active && active !== focused && active !== document.body) return
+    ;(replacement?.isConnected ? replacement : this.#overlay).focus({ preventScroll: true })
   }
 
   /**

@@ -153,6 +153,41 @@ try {
   }
   console.log('Keyboard focus wraps through Shadow DOM and iframe slides')
 
+  await page.evaluate(async () => {
+    const { Expose } = await import('/src/index.js')
+    const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR42mNk+M/wHwAF/gL+Av7lWQAAAABJRU5ErkJggg=='
+    const trigger = document.createElement('button')
+    trigger.id = 'nav-focus-origin'
+    document.body.append(trigger)
+    trigger.focus()
+    window.navFocusGallery = new Expose([{ src: pixel }, { src: pixel }], { loop: false, animation: 'none' })
+    await window.navFocusGallery.open()
+  })
+  try {
+    await page.getByRole('button', { name: 'Next slide', exact: true }).focus()
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => window.navFocusGallery.getIndex() === 1
+      && document.activeElement?.getAttribute('aria-label') === 'Previous slide')
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => window.navFocusGallery.getIndex() === 0
+      && document.activeElement?.getAttribute('aria-label') === 'Next slide')
+    await page.evaluate(() => window.navFocusGallery.removeSlide(1))
+    if (!await page.locator('.expose').evaluate(el => el.matches(':focus'))) {
+      throw new Error('Removing the focused navigation arrow did not return focus to the dialog')
+    }
+    await page.keyboard.press('Tab')
+    if (!await page.getByRole('button', { name: 'Close', exact: true }).evaluate(el => el.matches(':focus'))) {
+      throw new Error('Removing the arrows broke the Tab sequence')
+    }
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => !window.navFocusGallery.isOpen())
+    if (!await page.locator('#nav-focus-origin').evaluate(el => el.matches(':focus'))) {
+      throw new Error('Closing the single-slide gallery did not restore host focus')
+    }
+  } finally { await page.evaluate(() => window.navFocusGallery.destroy()) }
+  console.log('Finite navigation retains keyboard focus at both edges and after removing arrows')
+
+
   const strict = await newFixturePage(browser)
   const strictErrors = []
   strict.on('pageerror', error => strictErrors.push(error.message))
