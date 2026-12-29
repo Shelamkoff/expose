@@ -274,6 +274,23 @@ async function exerciseToolbarRegistrations(slides) {
   })
   try {
     await actions.open()
+    const button = name => document.querySelector('[data-name="' + name + '"]')
+    let checks = 0
+    toolbar.add({
+      name: 'on-first', icon: '1', onClick() {},
+      visible(slide) { checks++; return slide === slides[0] },
+    })
+    toolbar.add({ name: 'on-second', icon: '2', onClick() {}, visible: slide => slide === slides[1] })
+    assert(getComputedStyle(button('on-second')).display === 'none', 'late registration exposed an inapplicable action')
+    assert(getComputedStyle(button('on-first')).display !== 'none' && checks === 1,
+      'registration skipped its visibility predicate or reran unrelated predicates')
+    await actions.goTo(1)
+    assert(getComputedStyle(button('on-first')).display === 'none' && getComputedStyle(button('on-second')).display !== 'none',
+      'late actions did not follow navigation')
+    await actions.close()
+    await actions.open(0)
+    assert(getComputedStyle(button('on-first')).display !== 'none' && getComputedStyle(button('on-second')).display === 'none',
+      'reopened actions lost their visibility rules')
     const iconError = new Error('icon unavailable')
     let failure
     try {

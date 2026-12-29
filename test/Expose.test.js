@@ -941,6 +941,27 @@ test('next and previous wrap only the open gallery and release change listeners'
   } finally { gallery.destroy() }
 }))
 
+test('a late contextual action is hidden on the current slide without reevaluating other actions', async () => withDOM(async ({ document }) => {
+  const items = slides(2)
+  let toolbar
+  let calls = 0
+  const gallery = new Expose(items, {
+    animation: 'none',
+    toolbar: [{ name: 'early', icon: 'E', onClick() {}, visible() { calls++; return true } }],
+    plugins: [{ name: 'actions', install(context) { toolbar = context.toolbar } }],
+  })
+  try {
+    await gallery.open(0)
+    const previousCalls = calls
+    toolbar.add({ name: 'late', icon: 'L', onClick() {}, visible: slide => slide === items[1] })
+    const button = document.querySelectorAll('button').find(el => el.dataset.name === 'late')
+    assert.equal(button.style.display, 'none')
+    assert.equal(calls, previousCalls)
+    await gallery.goTo(1)
+    assert.equal(button.style.display, '')
+  } finally { gallery.destroy() }
+}))
+
 test('the public entry registers the built-in animations and supports immediate switching', async () => {
   const { AnimationManager } = await import('../src/index.js')
   const names = [

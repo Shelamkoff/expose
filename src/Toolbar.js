@@ -38,6 +38,9 @@ export class Toolbar {
   /** @type {Map<string, (slide: import('./types').SlideData) => boolean>} */
   #visibilityRules = new Map()
 
+  /** @type {{ slide: import('./types').SlideData } | null} */
+  #visibilityContext = null
+
   /** @type {Map<string, import('./types').ToolbarButtonConfig>} */
   #buttonConfigs = new Map()
 
@@ -148,6 +151,11 @@ export class Toolbar {
 
     if (config.visible) {
       this.#visibilityRules.set(config.name, config.visible)
+      if (this.#visibilityContext) {
+        this.#applyVisibility(config.name, config.visible, this.#visibilityContext)
+        // The predicate may have retired this toolbar or replaced the button.
+        if (this.#buttons.get(config.name) !== btn) return
+      }
     }
 
     this.#el.appendChild(btn)
@@ -284,15 +292,25 @@ export class Toolbar {
    * @param {import('./types').SlideData} slide
    */
   updateVisibility(slide) {
-    for (const [name, rule] of this.#visibilityRules) {
-      const btn = this.#buttons.get(name)
-      if (!btn) continue
-      try {
-        btn.style.display = rule(slide) ? '' : 'none'
-      } catch (error) {
-        btn.style.display = 'none'
-        console.error(`Expose: toolbar visibility rule "${name}" failed`, error)
-      }
+    const context = this.#visibilityContext = { slide }
+    // A button added by a predicate has already evaluated its own rule.
+    for (const [name, rule] of [...this.#visibilityRules]) {
+      if (this.#visibilityContext !== context) return
+      if (this.#visibilityRules.get(name) === rule) this.#applyVisibility(name, rule, context)
+    }
+  }
+
+  #applyVisibility(name, rule, context) {
+    const btn = this.#buttons.get(name)
+    if (!btn) return
+    let visible = false
+    try {
+      visible = rule(context.slide)
+    } catch (error) {
+      console.error(`Expose: toolbar visibility rule "${name}" failed`, error)
+    }
+    if (this.#visibilityContext === context && this.#buttons.get(name) === btn) {
+      btn.style.display = visible ? '' : 'none'
     }
   }
 
@@ -307,6 +325,7 @@ export class Toolbar {
     this.#counterTimer = null
     this.#buttons.clear()
     this.#toggleStates.clear()
+    this.#visibilityContext = null
     this.#visibilityRules.clear()
     this.#buttonConfigs.clear()
     this.#counterEl = null
