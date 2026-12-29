@@ -24,12 +24,55 @@ export function createAutoplay(options = {}) {
   let destroying = false
   let session = 0
   let scheduleId = 0
+  let cycleStartedAt = null
   /** @type {HTMLElement | null} */
   let bar = null
+  let removeMotionListener = null
 
   const interval = options.interval ?? 3000
   if (!Number.isFinite(interval) || interval <= 0) {
     throw new RangeError('Expose autoplay interval must be a positive number')
+  }
+
+  function timerNow() {
+    return (timerHost.performance ?? globalThis.performance).now()
+  }
+
+  function alignBar(target) {
+    // CSS can recreate the animation after a live reduced-motion change,
+    // but that must not recreate or extend the authoritative timer.
+    const elapsed = cycleStartedAt === null ? 0 : Math.min(interval, Math.max(0, timerNow() - cycleStartedAt))
+    target.style.animationDelay = `-${elapsed}ms`
+  }
+
+  function observeMotion(context, element) {
+    let cleanup
+    try {
+      const preference = element.ownerDocument?.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)')
+      if (typeof preference?.addEventListener !== 'function' || typeof preference.removeEventListener !== 'function') return
+      const current = () => ctx === context && bar === element && active && context.isOpen()
+      const onChange = () => {
+        if (!current() || preference.matches || !current()) return
+        alignBar(element)
+      }
+      cleanup = () => preference.removeEventListener('change', onChange)
+      removeMotionListener = cleanup
+      preference.addEventListener('change', onChange)
+      // Host reentry may retire the element during registration.
+      if (removeMotionListener !== cleanup) cleanup()
+    } catch {
+      if (removeMotionListener === cleanup) removeMotionListener = null
+      try { cleanup?.() } catch { /* Optional visual synchronization. */ }
+    }
+  }
+
+  function removeBar() {
+    const retired = bar
+    const cleanup = removeMotionListener
+    bar = null
+    removeMotionListener = null
+    try { cleanup?.() } catch { /* Do not strand the gallery on optional visual cleanup. */ }
+    retired?.remove()
   }
 
   function showBar() {
@@ -38,6 +81,7 @@ export function createAutoplay(options = {}) {
     bar.style.animationDuration = interval + 'ms'
     bar.classList.remove('expose__autoplay-bar--active')
     void bar.offsetWidth
+    alignBar(bar)
     bar.classList.add('expose__autoplay-bar--active')
   }
 
@@ -52,6 +96,7 @@ export function createAutoplay(options = {}) {
     bar.classList.remove('expose__autoplay-bar--active')
     void bar.offsetWidth
     bar.style.animationDuration = interval + 'ms'
+    alignBar(bar)
     bar.classList.add('expose__autoplay-bar--active')
   }
 
@@ -79,6 +124,7 @@ export function createAutoplay(options = {}) {
     } catch (error) {
       // A failed start must not claim playback without a timer.
       active = false
+      cycleStartedAt = null
       session++
       syncInactiveUi()
       throw error
@@ -95,6 +141,7 @@ export function createAutoplay(options = {}) {
       return false
     }
     active = false
+    cycleStartedAt = null
     session++
     if (timer !== null) {
       timerHost.clearTimeout(timer)
@@ -137,12 +184,12 @@ export function createAutoplay(options = {}) {
     timerHost = context.getOverlay?.()?.ownerDocument?.defaultView ?? context.options?.ownerDocument?.defaultView ?? globalThis
     // Native timers wrap longer intervals. Account for time spent in
     // background tabs before scheduling the final part of the wait.
-    const now = () => (timerHost.performance ?? globalThis.performance).now()
-    const deadline = interval > MAX_DELAY ? now() + interval : null
+    cycleStartedAt = timerNow()
+    const deadline = interval > MAX_DELAY ? cycleStartedAt + interval : null
     const advance = async () => {
       if (session !== scheduledSession || id !== scheduleId) return
       if (deadline !== null) {
-        const remaining = deadline - now()
+        const remaining = deadline - timerNow()
         if (remaining > 0) {
           timer = null
           try {
@@ -193,11 +240,14 @@ export function createAutoplay(options = {}) {
           const overlay = context.getOverlay()
           if (!overlay) return
 
-          bar = (overlay.ownerDocument ?? globalThis.document).createElement('div')
-          bar.className = 'expose__autoplay-bar'
-          bar.style.display = 'none'
-          overlay.appendChild(bar)
-          if (active) showBar()
+          const element = (overlay.ownerDocument ?? globalThis.document).createElement('div')
+          bar = element
+          element.className = 'expose__autoplay-bar'
+          element.style.display = 'none'
+          overlay.appendChild(element)
+          if (ctx !== context || bar !== element) return
+          observeMotion(context, element)
+          if (bar === element && active) showBar()
         }),
 
         context.on('slide:change', () => {
@@ -221,9 +271,7 @@ export function createAutoplay(options = {}) {
         }),
 
         context.on('close', () => {
-          stop()
-          bar?.remove()
-          bar = null
+          try { stop() } finally { removeBar() }
         }),
       )
     },
@@ -239,8 +287,7 @@ export function createAutoplay(options = {}) {
         } finally {
           unsubs.forEach(fn => fn())
           unsubs = []
-          bar?.remove()
-          bar = null
+          removeBar()
           ctx.toolbar.remove('autoplay')
         }
       } finally {

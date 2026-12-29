@@ -838,3 +838,116 @@ test('live plugin subscriptions retain snapshot delivery after an individual uns
     assert.deepEqual(calls, ['host', 'on:1', 'once:1', 'host', 'destroy'])
   } finally { gallery.destroy() }
 })
+
+test('autoplay motion restoration follows the current timer epoch and owns each bar listener', () => {
+  const handlers = new Map(), pending = new Map(), listeners = new Set(), bars = []
+  let now = 100, timerId = 0, registrations = 0, open = true
+  const preference = {
+    matches: false,
+    addEventListener(type, fn) { assert.equal(type, 'change'); listeners.add(fn) },
+    removeEventListener(type, fn) { assert.equal(type, 'change'); listeners.delete(fn) },
+  }
+  const view = {
+    performance: { now: () => now },
+    matchMedia(query) { assert.equal(query, '(prefers-reduced-motion: reduce)'); return preference },
+    setTimeout(fn, delay) { registrations++; const id = ++timerId; pending.set(id, { fn, delay }); return id },
+    clearTimeout(id) { pending.delete(id) },
+  }
+  const doc = { defaultView: view, createElement() {
+    const element = { ownerDocument: doc, style: {}, classList: { add() {}, remove() {} }, offsetWidth: 100,
+      remove() { element.removed = true } }
+    bars.push(element); return element
+  } }
+  const overlay = { ownerDocument: doc, appendChild() {} }
+  const context = {
+    options: { loop: true }, getOverlay: () => overlay, getSlideCount: () => 3, getIndex: () => 0, isOpen: () => open,
+    toolbar: { add() {}, remove() {}, setToggleState() {} }, emit() {},
+    on(name, fn) { handlers.set(name, fn); return () => handlers.delete(name) },
+  }
+  const player = createAutoplay({ interval: 1000 })
+  const fire = matches => { preference.matches = matches; for (const fn of [...listeners]) fn() }
+  try {
+    player.install(context)
+    // Starting in an earlier open callback must keep the actual timer epoch.
+    assert.equal(player.start(), true)
+    now = 150
+    handlers.get('open')()
+    assert.equal(bars[0].style.animationDelay, '-50ms')
+    assert.equal(listeners.size, 1)
+    const retired = [...listeners][0]
+    now = 400
+    fire(true)
+    assert.equal(bars[0].style.animationDelay, '-50ms', 'static reduced-motion indicator is unchanged')
+    now = 750
+    fire(false)
+    assert.equal(bars[0].style.animationDelay, '-650ms')
+    assert.equal(registrations, 1)
+    assert.equal(pending.size, 1)
+    now = 850
+    handlers.get('slide:change')()
+    assert.equal(bars[0].style.animationDelay, '-0ms', 'a legitimate new countdown resets the visual epoch')
+    assert.equal(registrations, 2)
+    now = 1050
+    fire(false)
+    assert.equal(bars[0].style.animationDelay, '-200ms')
+    assert.equal(registrations, 2)
+    player.stop()
+    now = 1250
+    fire(false)
+    assert.equal(bars[0].style.display, 'none')
+    assert.equal(bars[0].style.animationDelay, '-200ms')
+    assert.equal(pending.size, 0)
+    open = false
+    handlers.get('close')()
+    assert.equal(listeners.size, 0)
+    assert.equal(bars[0].removed, true)
+    open = true
+    handlers.get('open')()
+    assert.equal(player.start(), true)
+    assert.equal(listeners.size, 1)
+    now = 1450
+    const before = bars[1].style.animationDelay
+    retired()
+    assert.equal(bars[1].style.animationDelay, before, 'retired listener cannot change a new bar')
+    fire(false)
+    assert.equal(bars[1].style.animationDelay, '-200ms')
+    assert.equal(registrations, 3)
+  } finally { player.destroy() }
+  assert.equal(pending.size, 0)
+  assert.equal(listeners.size, 0)
+  assert.equal(bars.at(-1).removed, true)
+})
+
+for (const mode of ['registration failure', 'reentrant close']) {
+  test(`autoplay motion listener rolls back on ${mode} without stranding playback`, () => {
+    const handlers = new Map(), listeners = new Set()
+    let removed = 0, scheduled = 0, open = true
+    const preference = { matches: false,
+      addEventListener(_type, fn) {
+        if (mode === 'reentrant close') { open = false; handlers.get('close')() }
+        listeners.add(fn)
+        if (mode === 'registration failure') throw new Error('incomplete media query registration')
+      },
+      removeEventListener(_type, fn) { listeners.delete(fn) },
+    }
+    const view = { performance: { now: () => 0 }, matchMedia: () => preference,
+      setTimeout() { scheduled++; return scheduled }, clearTimeout() {} }
+    const doc = { defaultView: view, createElement() { return { ownerDocument: doc, style: {},
+      classList: { add() {}, remove() {} }, offsetWidth: 100, remove() { removed++ } } } }
+    const overlay = { ownerDocument: doc, appendChild() {} }
+    const player = createAutoplay()
+    try {
+      player.install({ options: { loop: true }, getOverlay: () => overlay, getSlideCount: () => 2,
+        getIndex: () => 0, isOpen: () => open, emit() {}, toolbar: { add() {}, remove() {}, setToggleState() {} },
+        on(name, fn) { handlers.set(name, fn); return () => handlers.delete(name) },
+      })
+      handlers.get('open')()
+      assert.equal(listeners.size, 0, 'retired or partially registered listener must be removed')
+      assert.equal(player.start(), mode === 'registration failure')
+      assert.equal(scheduled, mode === 'registration failure' ? 1 : 0)
+    } finally { player.destroy() }
+    assert.equal(listeners.size, 0)
+    assert.equal(removed, 1)
+    assert.equal(player.isActive(), false)
+  })
+}

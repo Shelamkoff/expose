@@ -829,6 +829,143 @@ try {
     console.log('Reduced-motion counter and static autoplay indicator passed')
   } finally { await page.emulateMedia({ reducedMotion: 'no-preference' }) }
 
+  // Preference restoration must resume the current visual countdown, not
+  // start it again while the authoritative autoplay timer keeps running.
+  for (const kind of ['document', 'iframe']) for (const initiallyReduced of [false, true]) {
+    const motionPage = await newFixturePage(browser, { viewport: { width: 800, height: 500 }, reducedMotion: initiallyReduced ? 'reduce' : 'no-preference' })
+    const motionUrl = `http://${host}:${port}/__expose_autoplay_motion__`
+    await motionPage.route(motionUrl, route => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+      <link rel="stylesheet" href="/styles/expose.css">
+      <script type="importmap">{"imports":{"@shelamkoff/event-bus":"/node_modules/@shelamkoff/event-bus/dist/index.js"}}</script>` }))
+    const motionErrors = []
+    motionPage.on('pageerror', error => motionErrors.push(error.message))
+    const interval = 2400
+    try {
+      await motionPage.goto(motionUrl)
+      await motionPage.evaluate(async ({ kind, initiallyReduced, interval }) => {
+        const { Expose, createAutoplay } = await import('/src/index.js')
+        let doc = document
+        if (kind === 'iframe') {
+          const frame = document.createElement('iframe')
+          frame.style.cssText = 'width:720px;height:420px;display:block'
+          const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }))
+          frame.srcdoc = '<!doctype html><link rel="stylesheet" href="/styles/expose.css">'
+          document.body.appendChild(frame)
+          await loaded
+          doc = frame.contentDocument
+        }
+        const view = doc.defaultView
+        const nativeMatchMedia = view.matchMedia
+        const nativeTimeout = view.setTimeout
+        const scheduled = []
+        const listeners = new Set(), captured = []
+        view.setTimeout = function(callback, delay, ...args) {
+          if (delay === interval) scheduled.push(view.performance.now())
+          return nativeTimeout.call(this, callback, delay, ...args)
+        }
+        view.matchMedia = function(query) {
+          const media = nativeMatchMedia.call(this, query)
+          if (query === '(prefers-reduced-motion: reduce)') {
+            const add = media.addEventListener.bind(media), remove = media.removeEventListener.bind(media)
+            media.addEventListener = (name, callback, ...args) => {
+              if (name === 'change') { listeners.add(callback); captured.push(callback) }
+              return add(name, callback, ...args)
+            }
+            media.removeEventListener = (name, callback, ...args) => {
+              if (name === 'change') listeners.delete(callback)
+              return remove(name, callback, ...args)
+            }
+          }
+          return media
+        }
+        const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR42mNk+M/wHwAF/gL+Av7lWQAAAABJRU5ErkJggg=='
+        const autoplay = createAutoplay({ interval })
+        const gallery = new Expose([{ src: pixel }, { src: pixel }], { ownerDocument: doc, animation: 'none', loop: false })
+        // One arm starts before the later-installed plugin creates its bar.
+        if (initiallyReduced) gallery.on('open', () => autoplay.start())
+        gallery.use(autoplay)
+        const read = () => {
+          const bar = doc.querySelector('.expose__autoplay-bar'), overlay = doc.querySelector('.expose')
+          const elapsed = view.performance.now() - scheduled.at(-1)
+          return { elapsed, count: scheduled.length, active: autoplay.isActive(), index: gallery.getIndex(),
+            width: bar ? bar.getBoundingClientRect().width / overlay.getBoundingClientRect().width : 0,
+            animation: bar ? view.getComputedStyle(bar).animationName : null,
+            display: bar ? view.getComputedStyle(bar).display : null, delay: bar?.style.animationDelay, listeners: listeners.size }
+        }
+        window.autoplayMotion = { read, captured, gallery, autoplay, async open() {
+          await gallery.open(0)
+          if (!initiallyReduced) autoplay.start()
+        }, cleanup() {
+          gallery.destroy()
+          view.matchMedia = nativeMatchMedia
+          view.setTimeout = nativeTimeout
+        } }
+        await window.autoplayMotion.open()
+      }, { kind, initiallyReduced, interval })
+      const sample = () => motionPage.evaluate(() => window.autoplayMotion.read())
+      await motionPage.waitForFunction(interval => window.autoplayMotion.read().elapsed >= interval * .24, interval)
+      const before = await sample()
+      if (!before.active || before.index !== 0 || before.count !== 1) throw new Error('Autoplay initial countdown changed: ' + JSON.stringify(before))
+      if (initiallyReduced) {
+        if (before.animation !== 'none' || before.width < .98) throw new Error('Initial static autoplay indicator is not full: ' + JSON.stringify(before))
+      } else {
+        if (Math.abs(before.width - before.elapsed / interval) > .15) throw new Error('Normal progress does not follow elapsed interval: ' + JSON.stringify(before))
+        await motionPage.emulateMedia({ reducedMotion: 'reduce' })
+        await motionPage.waitForFunction(() => window.autoplayMotion.read().animation === 'none' && window.autoplayMotion.read().width > .98)
+      }
+      await motionPage.waitForFunction(interval => window.autoplayMotion.read().elapsed >= interval * .56, interval)
+      await motionPage.emulateMedia({ reducedMotion: 'no-preference' })
+      await motionPage.waitForFunction(() => window.autoplayMotion.read().animation === 'expose-autoplay-progress')
+      await motionPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      const restored = await sample()
+      const details = JSON.stringify({ kind, initiallyReduced, restored })
+      if (!restored.active || restored.index !== 0 || restored.count !== 1 || Math.abs(restored.width - restored.elapsed / interval) > .12) {
+        throw new Error('Motion restoration must reveal the elapsed countdown: ' + details)
+      }
+      if (restored.listeners !== 1) throw new Error('Autoplay progress motion listener must belong to its open bar: ' + details)
+      // A second motion change still belongs to the same timer.
+      await motionPage.emulateMedia({ reducedMotion: 'reduce' })
+      await motionPage.waitForFunction(() => window.autoplayMotion.read().animation === 'none' && window.autoplayMotion.read().width > .98)
+      await motionPage.emulateMedia({ reducedMotion: 'no-preference' })
+      await motionPage.waitForFunction(() => window.autoplayMotion.read().animation === 'expose-autoplay-progress')
+      await motionPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      const repeated = await sample()
+      if (repeated.index === 0 && (repeated.count !== 1 || Math.abs(repeated.width - repeated.elapsed / interval) > .12)) {
+        throw new Error('Repeated motion restoration reset the countdown: ' + JSON.stringify(repeated))
+      }
+      await motionPage.waitForFunction(() => window.autoplayMotion.read().index === 1 && !window.autoplayMotion.read().active)
+      const ended = await sample()
+      if (ended.count !== 1 || ended.elapsed < interval - 50 || ended.elapsed > interval + 800 || ended.display !== 'none') {
+        throw new Error('Finite autoplay did not finish on the original timer: ' + JSON.stringify(ended))
+      }
+      await motionPage.evaluate(() => window.autoplayMotion.gallery.close())
+      if ((await sample()).listeners !== 0) throw new Error('Closing retained the bar motion listener')
+      await motionPage.evaluate(() => window.autoplayMotion.open())
+      await motionPage.evaluate(() => new Promise(resolve => setTimeout(resolve, 120)))
+      const retained = await motionPage.evaluate(() => {
+        const { read, captured } = window.autoplayMotion
+        const before = read()
+        captured[0]?.()
+        return { before, after: read() }
+      })
+      if (retained.before.count !== 2 || retained.before.listeners !== 1 || retained.before.delay !== retained.after.delay) {
+        throw new Error('Retired motion callback changed a reopened countdown: ' + JSON.stringify(retained))
+      }
+      await motionPage.evaluate(() => window.autoplayMotion.autoplay.stop())
+      await motionPage.emulateMedia({ reducedMotion: 'reduce' })
+      await motionPage.emulateMedia({ reducedMotion: 'no-preference' })
+      const stopped = await sample()
+      if (stopped.active || stopped.display !== 'none' || stopped.count !== 2) throw new Error('Motion change restarted a stopped autoplay: ' + JSON.stringify(stopped))
+      await motionPage.evaluate(() => window.autoplayMotion.gallery.destroy())
+      if ((await sample()).listeners !== 0) throw new Error('Destroy retained the bar motion listener')
+      if (motionErrors.length) throw new Error(motionErrors.join('\n'))
+    } finally {
+      try { await motionPage.evaluate(() => window.autoplayMotion?.cleanup()) }
+      finally { await motionPage.close() }
+    }
+  }
+  console.log('Autoplay elapsed progress survives native motion changes (4 document/start modes)')
+
   const frameUrl = `http://${host}:${port}/__expose_focus__`
   await page.route(frameUrl, route => route.fulfill({
     contentType: 'text/html', body: '<input aria-label="Slide input">',
