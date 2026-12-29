@@ -7,8 +7,12 @@ AnimationManager.register('scatter', {
   async transition(current, next, direction, duration, signal) {
     const view = current.ownerDocument?.defaultView ?? globalThis
     const COLS = 5, ROWS = 4
-    const dur = Math.max(duration * 2, 600)
-    const half = dur / 2
+    if (duration === 0) {
+      current.style.display = 'none'
+      next.style.display = ''
+      return
+    }
+    const half = duration / 2
     const img = current.querySelector('img')
 
     if (!img) return fadeFallback(current, next, duration, signal)
@@ -23,8 +27,8 @@ AnimationManager.register('scatter', {
         tiles.forEach(({ el, cx, cy }) => {
           const delay = Math.random() * half * 0.25
           el.style.transition =
-            `transform ${half}ms cubic-bezier(.4,0,.7,.4) ${delay}ms,` +
-            `opacity ${half * 0.5}ms ease ${delay + half * 0.4}ms`
+            `transform ${half * 0.75}ms cubic-bezier(.4,0,.7,.4) ${delay}ms,` +
+            `opacity ${half * 0.5}ms ease ${delay + half * 0.25}ms`
           el.style.transform = scatterTransform(cx, cy, direction)
           el.style.opacity = '0'
         })
@@ -51,7 +55,7 @@ AnimationManager.register('scatter', {
         second.tiles.forEach(({ el }) => {
           const delay = Math.random() * half * 0.25
           el.style.transition =
-            `transform ${half}ms cubic-bezier(.3,.6,.6,1) ${delay}ms,` +
+            `transform ${half * 0.75}ms cubic-bezier(.3,.6,.6,1) ${delay}ms,` +
             `opacity ${half * 0.4}ms ease ${delay}ms`
           el.style.transform = 'none'
           el.style.opacity = '1'

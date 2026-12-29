@@ -7,8 +7,12 @@ AnimationManager.register('puzzle', {
   async transition(current, next, direction, duration, signal) {
     const view = current.ownerDocument?.defaultView ?? globalThis
     const COLS = 6, ROWS = 4
-    const dur = Math.max(duration * 2, 700)
-    const half = dur / 2
+    if (duration === 0) {
+      current.style.display = 'none'
+      next.style.display = ''
+      return
+    }
+    const half = duration / 2
     const img = current.querySelector('img')
 
     if (!img) return fadeFallback(current, next, duration, signal)
@@ -23,7 +27,7 @@ AnimationManager.register('puzzle', {
       await animationFrame(() => {
         tiles.forEach(({ el, col, row }) => {
           const dist = direction === 1 ? col + row : (COLS - 1 - col) + (ROWS - 1 - row)
-          const delay = (dist / maxDist) * half * 0.7
+          const delay = (dist / maxDist) * half * 0.5
           el.style.transition = `transform ${half * 0.5}ms ease ${delay}ms, opacity ${half * 0.4}ms ease ${delay}ms`
           el.style.transform = 'scale(0.3) rotate(15deg)'
           el.style.opacity = '0'
@@ -49,7 +53,7 @@ AnimationManager.register('puzzle', {
       await animationFrame(() => {
         second.tiles.forEach(({ el, col, row }) => {
           const dist = direction === 1 ? col + row : (COLS - 1 - col) + (ROWS - 1 - row)
-          const delay = (dist / maxDist) * half * 0.7
+          const delay = (dist / maxDist) * half * 0.5
           el.style.transition = `transform ${half * 0.5}ms ease ${delay}ms, opacity ${half * 0.4}ms ease ${delay}ms`
           el.style.transform = 'none'
           el.style.opacity = '1'

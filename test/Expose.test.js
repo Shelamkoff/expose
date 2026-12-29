@@ -1277,6 +1277,32 @@ test('tile transitions display the same selected responsive images as the slides
   }
 }))
 
+test('scatter and puzzle divide the requested transition duration between their two phases', async () => withDOM(async ({ document }) => {
+  const { AnimationManager } = await import('../src/index.js')
+  const delays = []
+  document.defaultView = {
+    requestAnimationFrame: callback => setImmediate(() => callback(0)),
+    cancelAnimationFrame: clearImmediate,
+    setTimeout: (callback, delay) => { delays.push(delay); return setImmediate(callback) },
+    clearTimeout: clearImmediate,
+  }
+  for (const name of ['scatter', 'puzzle']) {
+    for (const duration of [0, 15, 500]) {
+      const track = document.createElement('div')
+      const from = track.appendChild(document.createElement('div'))
+      const to = track.appendChild(document.createElement('div'))
+      from.appendChild(document.createElement('img')).src = '/from.png'
+      to.appendChild(document.createElement('img')).src = '/to.png'
+      to.style.display = 'none'
+      delays.length = 0
+      await new AnimationManager(duration).transition(from, to, 1, name)
+      assert.deepEqual(delays, duration === 0 ? [] : [duration / 2, duration / 2], name + ' ' + duration + 'ms')
+      assert.equal(from.style.display, 'none')
+      assert.equal(to.style.display, '')
+    }
+  }
+}))
+
 test('built-in transitions keep the destination visible and remove temporary image tiles', async t => withDOM(async ({ document }) => {
   const { AnimationManager } = await import('../src/index.js')
   // Only the scheduling boundary is virtual. A frame advances time without
