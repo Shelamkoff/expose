@@ -788,3 +788,53 @@ test('unavailable direct downloads do not supersede an already admitted media re
     assert.deepEqual(revoked, ['blob:local-fixture'])
   } finally { plugin.destroy() }
 })
+
+for (const initiator of ['host', 'plugin']) {
+  test(`destroyed plugin skips retired event callbacks after ${initiator} destroys its owner`, () => {
+    const gallery = new Expose([])
+    const successor = new Expose([])
+    const calls = []
+    let captured, publish
+    const destroy = () => { calls.push('destroy request'); gallery.destroy() }
+    const observer = {
+      name: 'retired-observer',
+      install(context) {
+        captured = context
+        if (initiator === 'plugin') context.on('custom:work', destroy)
+        context.on('custom:work', () => calls.push('retired on'))
+        context.once('custom:work', () => calls.push('retired once'))
+        context.on('destroy', () => calls.push('destroy event'))
+        context.once('destroy', () => calls.push('destroy once'))
+      },
+      destroy() { calls.push('plugin destroy') },
+    }
+    try {
+      if (initiator === 'host') gallery.on('custom:work', destroy)
+      gallery.use(observer)
+      gallery.use({ name: 'publisher', install(context) { publish = context.emit } })
+      publish('custom:work', 1)
+      assert.deepEqual(calls, ['destroy request', 'destroy event', 'destroy once', 'plugin destroy'])
+      assert.throws(() => captured.on('custom:work', () => {}), /inactive/)
+      assert.doesNotThrow(() => successor.use(observer))
+    } finally { gallery.destroy(); successor.destroy() }
+  })
+}
+
+test('live plugin subscriptions retain snapshot delivery after an individual unsubscribe', () => {
+  const gallery = new Expose([])
+  const calls = []
+  let off, publish
+  gallery.on('custom:sample', () => { calls.push('host'); off?.() })
+  gallery.use({ name: 'live-observer', install(context) {
+    publish = context.emit
+    off = context.on('custom:sample', value => calls.push(`on:${value}`))
+    context.once('custom:sample', value => calls.push(`once:${value}`))
+    context.on('destroy', () => calls.push('destroy'))
+  } })
+  try {
+    publish('custom:sample', 1)
+    publish('custom:sample', 2)
+    gallery.destroy()
+    assert.deepEqual(calls, ['host', 'on:1', 'once:1', 'host', 'destroy'])
+  } finally { gallery.destroy() }
+})

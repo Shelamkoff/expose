@@ -460,7 +460,12 @@ export class Expose {
         let handlers = regularSubscriptions.get(event)
         const existing = handlers?.get(handler)
         if (existing) return existing
-        const unsubscribe = this.#events.on(event, (...args) => handler(...args))
+        // A dispatch snapshot can outlive plugin teardown. Retired contexts
+        // cannot run handlers, but individual live unsubscriptions retain
+        // EventBus snapshot semantics.
+        const unsubscribe = this.#events.on(event, (...args) => {
+          if (contextActive) return handler(...args)
+        })
         if (!handlers) {
           handlers = new Map()
           regularSubscriptions.set(event, handlers)
@@ -478,7 +483,7 @@ export class Expose {
         let tracked
         const unsubscribe = this.#events.once(event, (...args) => {
           tracked?.()
-          return handler(...args)
+          if (contextActive) return handler(...args)
         })
         tracked = trackSubscription(unsubscribe)
         return tracked

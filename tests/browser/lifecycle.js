@@ -416,6 +416,63 @@ async function exerciseToolbarRegistrations(slides) {
   }
 }
 
+async function exerciseRetiredPluginCallbacks() {
+  let cases = 0
+  for (const event of ['open', 'close', 'custom:work']) {
+    for (const initiator of ['host', 'plugin']) {
+      const opener = document.createElement('button')
+      opener.textContent = 'Open gallery'
+      document.body.append(opener)
+      opener.focus()
+      const calls = [], owned = []
+      let captured, publish
+      const gallery = new Expose([{ src: doc => doc.createElement('article') }], { animation: 'none', preload: 0 })
+      const destroy = () => { calls.push('destroy request'); gallery.destroy() }
+      const addResource = kind => {
+        calls.push(kind)
+        const element = document.createElement('span')
+        document.body.append(element)
+        owned.push(element)
+      }
+      try {
+        if (initiator === 'host') gallery.on(event, destroy)
+        gallery.use({
+          name: 'retired-observer',
+          install(context) {
+            captured = context
+            if (initiator === 'plugin') context.on(event, destroy)
+            context.on(event, () => addResource('retired on'))
+            context.once(event, () => addResource('retired once'))
+            context.on('destroy', () => calls.push('destroy event'))
+          },
+          destroy() {
+            calls.push('plugin destroy')
+            for (const element of owned) element.remove()
+            owned.length = 0
+          },
+        })
+        gallery.use({ name: 'publisher', install(context) { publish = context.emit } })
+        if (event === 'open') await gallery.open()
+        else if (event === 'close') { await gallery.open(); await gallery.close() }
+        else publish(event)
+        assert(calls.join(',') === 'destroy request,destroy event,plugin destroy',
+          `${event}/${initiator}: retired plugin callback ran: ${calls}`)
+        assert(!owned.length && !gallery.isOpen() && !document.querySelector('.expose'), `${event}/${initiator}: retired plugin leaked resources`)
+        assert(document.activeElement === opener && !document.documentElement.classList.contains('expose-noscroll'),
+          `${event}/${initiator}: focus or scroll ownership was lost`)
+        let revoked = false
+        try { captured.on('later', () => {}) } catch { revoked = true }
+        assert(revoked, `${event}/${initiator}: plugin context was not revoked`)
+        cases++
+      } finally {
+        for (const element of owned) element.remove()
+        gallery.destroy(); opener.remove()
+      }
+    }
+  }
+  return cases
+}
+
 async function run() {
   const baselineListeners = activeDocumentListeners()
 
@@ -1037,11 +1094,12 @@ async function run() {
   await exerciseFailedCloseReporting()
   await exerciseFailedMotionReporting('enter')
   await exerciseFailedMotionReporting('transition')
+  const retiredPluginCases = await exerciseRetiredPluginCallbacks()
   const animations = await exerciseBuiltInAnimations()
   assert(activeDocumentListeners() === baselineListeners, 'Expose leaked document listeners')
   assert(!document.querySelector('.expose'), 'Expose leaked an overlay')
   assert(!document.documentElement.classList.contains('expose-noscroll'), 'Expose leaked the body scroll lock')
-  return { flows: 19, emptyReplacementCases: 4, lastRemovalCases: 8, animations, listeners: activeDocumentListeners() }
+  return { flows: 19, emptyReplacementCases: 4, lastRemovalCases: 8, retiredPluginCases, animations, listeners: activeDocumentListeners() }
 }
 
 try {
