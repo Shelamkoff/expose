@@ -301,7 +301,7 @@ export class ZoomManager {
   /* ── Pointer events (pan + pinch) ── */
   /** @param {PointerEvent} e */
   #handlePointerDown(e) {
-    if (!this.#target || (e.pointerType === 'mouse' && e.button !== 0)) return
+    if (!this.#target || e.defaultPrevented || (e.pointerType === 'mouse' && e.button !== 0)) return
 
     try {
       this.#container.setPointerCapture(e.pointerId)
@@ -316,7 +316,7 @@ export class ZoomManager {
 
   /** @param {PointerEvent} e */
   #handlePointerMove(e) {
-    if (!this.#target || !this.#pointers.has(e.pointerId)) return
+    if (!this.#target || e.defaultPrevented || !this.#pointers.has(e.pointerId)) return
 
     this.#pointers.set(e.pointerId, e)
 

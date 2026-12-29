@@ -360,3 +360,50 @@ test('native double-click honors cancellation, primary button, configured bounds
   } finally { manager.destroy() }
   assert.equal(second.handlers.size, 0)
 })
+
+test('host-consumed pointerdown and active pan move do not change zoom or capture new input', () => {
+  const container = new FakeContainer()
+  const manager = new ZoomManager({ emit() {} }, { zoomMin: 2, zoomMax: 4 })
+  try {
+    manager.attach(container)
+    const initial = container.image.style.transform
+    container.dispatch('pointerdown', { pointerType: 'mouse', defaultPrevented: true })
+    assert.equal(container.captures.size, 0)
+    container.dispatch('pointermove', { clientX: 75 })
+    container.dispatch('pointerup', { defaultPrevented: true })
+    assert.equal(container.image.style.transform, initial)
+
+    container.dispatch('pointerdown', { pointerType: 'mouse' })
+    assert.equal(container.captures.has(1), true)
+    container.dispatch('pointermove', { clientX: 75, defaultPrevented: true })
+    assert.equal(container.image.style.transform, initial)
+    container.dispatch('pointermove', { clientX: 80 })
+    assert.match(container.image.style.transform, /translate3d\(30px, 0px, 0\)/)
+    container.dispatch('pointerup', { defaultPrevented: true })
+    assert.equal(container.captures.size, 0)
+    const accepted = container.image.style.transform
+    container.dispatch('pointermove', { clientX: 90 })
+    assert.equal(container.image.style.transform, accepted)
+  } finally { manager.destroy() }
+})
+
+test('host-consumed pinch inputs do not enter or update the accepted pair, but cancellation releases it', () => {
+  const container = new FakeContainer()
+  const manager = new ZoomManager({ emit() {} }, { zoomMax: 4 })
+  try {
+    manager.attach(container)
+    container.dispatch('pointerdown', { pointerId: 1, clientX: 10 })
+    container.dispatch('pointerdown', { pointerId: 2, clientX: 20, defaultPrevented: true })
+    assert.deepEqual([...container.captures], [1])
+    container.dispatch('pointermove', { pointerId: 2, clientX: 30 })
+    assert.equal(manager.getScale(), 1)
+    container.dispatch('pointerdown', { pointerId: 2, clientX: 20 })
+    container.dispatch('pointermove', { pointerId: 2, clientX: 30, defaultPrevented: true })
+    assert.equal(manager.getScale(), 1)
+    container.dispatch('pointermove', { pointerId: 2, clientX: 30 })
+    assert.equal(manager.getScale(), 2)
+    container.dispatch('pointercancel', { pointerId: 2, defaultPrevented: true })
+    container.dispatch('lostpointercapture', { pointerId: 1, target: container, defaultPrevented: true })
+    assert.equal(container.captures.size, 0)
+  } finally { manager.destroy() }
+})

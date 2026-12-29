@@ -219,6 +219,95 @@ try {
     finally { await zoomClickPage.close() }
   }
 
+  // Earlier application handlers own consumed pointer input. The real
+  // captured mouse sequence must still release on a consumed pointerup.
+  const panPage = await newFixturePage(browser, { viewport: { width: 1000, height: 700 }, reducedMotion: 'reduce' })
+  const panUrl = `http://${host}:${port}/__expose_zoom_pan_consumed__`
+  await panPage.route(panUrl, route => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+    <link rel="stylesheet" href="/styles/expose.css">
+    <script type="importmap">{"imports":{"@shelamkoff/event-bus":"/node_modules/@shelamkoff/event-bus/dist/index.js"}}</script>` }))
+  const panErrors = []
+  panPage.on('pageerror', error => panErrors.push(error.message))
+  let panCases = 0
+  try {
+    await panPage.goto(panUrl)
+    await panPage.evaluate(async () => {
+      const { Expose, createZoom, createTransform } = await import('/src/index.js')
+      const canvas = document.createElement('canvas')
+      canvas.width = 800; canvas.height = 600
+      const context = canvas.getContext('2d'); context.fillStyle = '#d52b39'; context.fillRect(0, 0, 800, 600)
+      const source = canvas.toDataURL()
+      const active = () => [...document.querySelectorAll('.expose__slide')].find(slide => slide.style.display !== 'none')
+      window.panFixture = { trace: [], consume: null, pointer: null, async setup(rotate) {
+        this.gallery?.destroy()
+        const zoom = createZoom({ min: 2, max: 4 }), transform = createTransform()
+        this.gallery = new Expose([{ src: source }, { src: source }], {
+          animation: 'none', closeOnBackdrop: false, plugins: [zoom, transform],
+        })
+        await this.gallery.open()
+        const slide = active(), image = slide.querySelector('.expose__image')
+        await image.decode()
+        image.style.transition = 'none'
+        slide.querySelector('.expose__slide-transform').style.transition = 'none'
+        if (rotate) transform.rotateCW()
+        this.consume = null; this.trace = []; this.pointer = null
+        return this.read()
+      }, read() {
+        const slide = active(), image = slide.querySelector('.expose__image'), rect = image.getBoundingClientRect()
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, transform: image.style.transform,
+          captured: this.pointer !== null && slide.hasPointerCapture(this.pointer), trace: [...this.trace] }
+      } }
+      for (const type of ['pointerdown', 'pointermove', 'pointerup']) document.addEventListener(type, event => {
+        if (!event.composedPath().some(node => node.classList?.contains('expose__slide'))) return
+        const fixture = window.panFixture
+        if (type === 'pointerdown') fixture.pointer = event.pointerId
+        if (type === fixture.consume) event.preventDefault()
+        fixture.trace.push({ type, trusted: event.isTrusted, prevented: event.defaultPrevented })
+      }, true)
+    })
+    const read = () => panPage.evaluate(() => window.panFixture.read())
+    const consume = type => panPage.evaluate(type => { window.panFixture.consume = type }, type)
+    const near = (a, v) => Math.abs(a - v) < 1
+    for (const rotate of [false, true]) for (const mode of ['down', 'move', 'normal']) {
+      const initial = await panPage.evaluate(rotate => window.panFixture.setup(rotate), rotate)
+      await panPage.mouse.move(initial.x, initial.y)
+      if (mode === 'down') await consume('pointerdown')
+      await panPage.mouse.down()
+      const pressed = await read()
+      if (pressed.captured !== (mode !== 'down')) throw new Error('Host-consumed press capture mismatch: ' + JSON.stringify({ rotate, mode, pressed }))
+      await consume(mode === 'move' ? 'pointermove' : null)
+      await panPage.mouse.move(initial.x + 30, initial.y)
+      const mid = await read()
+      const expectedMid = mode === 'normal' ? 30 : 0
+      if (!near(mid.x - initial.x, expectedMid) || !near(mid.y, initial.y)) throw new Error('Consumed pointer changed image position: ' + JSON.stringify({ rotate, mode, initial, mid }))
+      if (mode !== 'normal' && !mid.trace.some(event => event.type === (mode === 'down' ? 'pointerdown' : 'pointermove') && event.trusted && event.prevented)) {
+        throw new Error('Fixture did not deliver an actual host-consumed pointer event')
+      }
+      await consume(null)
+      await panPage.mouse.move(initial.x + 50, initial.y)
+      const accepted = await read()
+      if (!near(accepted.x - initial.x, mode === 'down' ? 0 : 50) || !near(accepted.y, initial.y)) {
+        throw new Error('Accepted pan lost absolute gesture geometry: ' + JSON.stringify({ rotate, mode, initial, accepted }))
+      }
+      await consume('pointerup')
+      await panPage.mouse.up()
+      const released = await read()
+      if (released.captured || !released.trace.some(event => event.type === 'pointerup' && event.trusted && event.prevented)) {
+        throw new Error('Consumed release did not retire the pointer: ' + JSON.stringify(released))
+      }
+      await consume(null)
+      await panPage.mouse.move(initial.x + 60, initial.y)
+      const after = await read()
+      if (after.transform !== accepted.transform) throw new Error('Released gesture still moves the image')
+      panCases++
+    }
+    if (panErrors.length) throw new Error(panErrors.join('\n'))
+    console.log(`Host-consumed native pan input passed (${panCases} rotated/unrotated cases)`)
+  } finally {
+    try { await panPage.evaluate(() => window.panFixture?.gallery?.destroy()) }
+    finally { await panPage.close() }
+  }
+
   // A sibling overlay cannot cover a lower gallery in the browser's
   // fullscreen top layer. The next open must await actual native exit
   // before it owns document focus, keyboard input or visible controls.
