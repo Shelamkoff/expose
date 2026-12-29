@@ -1607,3 +1607,102 @@ test('gallery restores focus when a contextual toolbar action becomes unavailabl
     assert.equal(document.activeElement, host)
   } finally { gallery.destroy() }
 }))
+
+
+for (const { action, preload } of [
+  { action: 'navigate', preload: 0 },
+  { action: 'navigate', preload: 1 },
+  { action: 'remove', preload: 0 },
+  { action: 'replace', preload: 0 },
+]) {
+  test(`focus remains in the dialog when custom slide content is retired: ${action}, preload ${preload}`, async () => withDOM(async ({ document, button: host }) => {
+    const old = document.createElement('button')
+    const next = document.createElement('button')
+    const gallery = new Expose([{ src: () => old }, { src: () => next }], { animation: 'none', preload, loop: false })
+    const remove = Element.prototype.remove
+    // A native removal clears focus if the removed subtree owns it. Model
+    // that boundary here; the browser fixture also checks the actual DOM.
+    Element.prototype.remove = function () {
+      if (this.parentElement && this.contains(document.activeElement)) document.activeElement = document.body
+      return remove.call(this)
+    }
+    try {
+      await gallery.open(0)
+      const overlay = document.querySelector('.expose')
+      old.focus()
+      if (action === 'navigate') await gallery.goTo(1)
+      else if (action === 'remove') gallery.removeSlide(0)
+      else gallery.setSlides([{ src: () => document.createElement('button') }])
+      assert.equal(gallery.isOpen(), true)
+      assert.ok(document.activeElement === overlay, 'retiring custom content must keep modal focus')
+      if (action === 'navigate' && preload) assert.equal(old.isConnected, true)
+      else assert.equal(old.isConnected, false)
+      await gallery.close()
+      assert.equal(document.activeElement, host)
+    } finally { gallery.destroy(); Element.prototype.remove = remove }
+  }))
+}
+
+test('retained custom content and newer focus keep ownership through slide replacement or removal', async () => withDOM(async ({ document, button: host }) => {
+  const retained = document.createElement('button')
+  const gallery = new Expose([{ src: () => document.createElement('button') }, { src: () => retained }], {
+    animation: 'none', preload: 1, loop: false,
+  })
+  try {
+    await gallery.open(1)
+    retained.focus()
+    gallery.removeSlide(0)
+    assert.equal(document.activeElement, retained)
+    assert.equal(retained.isConnected, true)
+    const replacement = document.createElement('button')
+    gallery.on('slide:load', ({ element }) => {
+      if (element.contains(replacement)) replacement.focus()
+    })
+    gallery.setSlides([{ src: () => replacement }])
+    assert.equal(document.activeElement, replacement)
+  } finally { gallery.destroy() }
+
+  let opened
+  const top = new Expose([{ src: () => document.createElement('button') }], { animation: 'none' })
+  for (const moveFocus of [() => host.focus(), () => { opened = top.open() }]) {
+    const old = document.createElement('button')
+    const lower = new Expose([{ src: () => ({ element: old, destroy: moveFocus }) }, {
+      src: () => document.createElement('button'),
+    }], { animation: 'none', preload: 0 })
+    try {
+      await lower.open(0)
+      old.focus()
+      await lower.goTo(1)
+      if (opened) {
+        await opened
+        const overlays = document.querySelectorAll('.expose')
+        assert.equal(document.activeElement, overlays[overlays.length - 1])
+      } else assert.equal(document.activeElement, host)
+    } finally { lower.destroy() }
+  }
+  top.destroy()
+}))
+
+
+test('reused custom content restores its live focused control, or the dialog if no longer focusable', async () => withDOM(async ({ document }) => {
+  const remove = Element.prototype.remove
+  Element.prototype.remove = function () {
+    if (this.parentElement && this.contains(document.activeElement)) document.activeElement = document.body
+    return remove.call(this)
+  }
+  try {
+    for (const disabled of [false, true]) {
+      const cached = document.createElement('button')
+      cached.focus = () => { if (!cached.disabled) document.activeElement = cached }
+      const gallery = new Expose([{ src: () => cached }], { animation: 'none', preload: 0 })
+      try {
+        await gallery.open()
+        cached.focus()
+        gallery.setSlides([{ src: () => { cached.disabled = disabled; return cached } }])
+        assert.equal(cached.isConnected, true)
+        const expected = disabled ? document.querySelector('.expose') : cached
+        assert.ok(document.activeElement === expected, 'reused content must not leave focus on the body')
+      } finally { gallery.destroy() }
+    }
+  } finally { Element.prototype.remove = remove }
+}))

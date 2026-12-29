@@ -360,6 +360,73 @@ try {
 
 
 
+
+  for (const { action, preload, animation } of [
+    { action: 'navigate', preload: 0, animation: 'none' },
+    { action: 'navigate', preload: 1, animation: 'fade' },
+    { action: 'remove', preload: 0, animation: 'none' },
+    { action: 'replace', preload: 0, animation: 'none' },
+  ]) {
+    await page.evaluate(async ({ preload, animation }) => {
+      const { Expose } = await import('/src/index.js')
+      document.querySelector('#focus-origin').focus()
+      const custom = label => ({ src: doc => {
+        const button = doc.createElement('button')
+        button.textContent = label
+        return button
+      } })
+      window.slideFocusGallery = new Expose([custom('Outgoing action'), custom('Incoming action')], {
+        animation, animationDuration: 30, preload, navigation: false, loop: false,
+      })
+      await window.slideFocusGallery.open()
+      window.customFocusSlide = custom
+    }, { preload, animation })
+    try {
+      await page.getByRole('button', { name: 'Outgoing action', exact: true }).focus()
+      await page.evaluate(async action => {
+        const gallery = window.slideFocusGallery
+        if (action === 'navigate') await gallery.goTo(1)
+        else if (action === 'remove') gallery.removeSlide(0)
+        else gallery.setSlides([window.customFocusSlide('Incoming action')])
+      }, action)
+      if (!await page.locator('.expose').evaluate(el => el.matches(':focus'))) {
+        throw new Error(`${action} of focused custom content lost modal focus`)
+      }
+      await page.keyboard.press('Tab')
+      if (!await page.getByRole('button', { name: 'Incoming action', exact: true }).evaluate(el => el.matches(':focus'))) {
+        throw new Error(`${action} broke the actual Tab sequence on the incoming slide`)
+      }
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => !window.slideFocusGallery.isOpen())
+      if (!await page.locator('#focus-origin').evaluate(el => el.matches(':focus'))) {
+        throw new Error(`${action} did not restore opening control after close`)
+      }
+    } finally { await page.evaluate(() => window.slideFocusGallery.destroy()) }
+  }
+  await page.evaluate(async () => {
+    const { Expose } = await import('/src/index.js')
+    const host = document.querySelector('#focus-origin')
+    for (const disabled of [false, true]) {
+      host.focus()
+      const cached = document.createElement('button')
+      cached.textContent = 'Reusable action'
+      const gallery = new Expose([{ src: () => cached }], { animation: 'none', preload: 0 })
+      try {
+        await gallery.open()
+        cached.focus()
+        gallery.setSlides([{ src: () => { cached.disabled = disabled; return cached } }])
+        const overlay = document.querySelector('.expose')
+        if (!cached.isConnected || document.activeElement !== (disabled ? overlay : cached)) {
+          throw new Error('Reusing the released custom control lost modal focus')
+        }
+        await gallery.close()
+        if (document.activeElement !== host) throw new Error('Reused custom content did not restore host focus')
+      } finally { gallery.destroy() }
+    }
+  })
+  console.log('Retired custom slide controls retain modal focus through navigation, removal and replacement')
+
+
   const strict = await newFixturePage(browser)
   const strictErrors = []
   strict.on('pageerror', error => strictErrors.push(error.message))

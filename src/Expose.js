@@ -792,6 +792,7 @@ export class Expose {
       const generation = ++this.#lifecycleVersion
       const isCurrent = () => !this.#destroyed && this.#isOpen && !this.#closing
         && this.#slideContainer !== null && this.#lifecycleVersion === generation
+      const retiredFocus = this.#focusedSlideControl()
       this.#animationController?.abort()
       this.#animationController = null
       this.#isAnimating = false
@@ -808,7 +809,7 @@ export class Expose {
         return
       }
       this.#currentIndex = Math.max(0, Math.min(this.#currentIndex, this.#slides.length - 1))
-      this.#publishSlide(generation, true)
+      this.#publishSlide(generation, true, undefined, retiredFocus)
       if (!isCurrent()) return
     }
     this.#events.emit('slides:change', { slides: this.getSlides() })
@@ -854,6 +855,7 @@ export class Expose {
     const generation = ++this.#lifecycleVersion
     const previousEntry = this.#slideElements.get(this.#currentIndex)
     const removed = this.#slideElements.get(index)
+    const retiredFocus = removed ? this.#focusedSlideControl(removed.el) : null
     if (removed) {
       // Unregister ownership before invoking application-defined teardown.
       this.#slideElements.delete(index)
@@ -893,7 +895,7 @@ export class Expose {
     this.#slideElements = newMap
 
     if (this.#isOpen) {
-      this.#publishSlide(generation, true, previousEntry)
+      this.#publishSlide(generation, true, previousEntry, retiredFocus)
     }
     if (this.#destroyed || this.#closing || this.#lifecycleVersion !== generation) return
     this.#events.emit('slides:change', { slides: this.getSlides() })
@@ -1411,6 +1413,7 @@ export class Expose {
       if (this.#lifecycleVersion !== lifecycleVersion || this.#currentIndex !== prevIndex
         || this.#isAnimating || this.#closing || !this.#isOpen) return
     }
+    const retiredFocus = this.#focusedSlideControl(this.#slideElements.get(prevIndex)?.el ?? null)
     const navigation = { from: prevIndex, to: index, generation: lifecycleVersion }
     this.#navigationWindow = navigation
     this.#isAnimating = true
@@ -1451,10 +1454,15 @@ export class Expose {
       if (stillCurrent) this.#isAnimating = false
     }
 
-    this.#publishSlide(lifecycleVersion, false)
+    this.#publishSlide(lifecycleVersion, false, undefined, retiredFocus)
   }
 
-  #publishSlide(generation, collectionChanged, previousEntry = undefined) {
+  #focusedSlideControl(container = this.#slideContainer) {
+    const active = this.#document.activeElement
+    return active && container?.contains(active) ? active : null
+  }
+
+  #publishSlide(generation, collectionChanged, previousEntry = undefined, retiredFocus = null) {
     const isCurrent = () => !this.#destroyed && this.#isOpen && !this.#closing
       && this.#lifecycleVersion === generation && this.#slideContainer !== null
     if (!isCurrent()) return
@@ -1464,6 +1472,9 @@ export class Expose {
       const index = this.#currentIndex
       if (collectionChanged) this.#renderSlide(index)
       if (!isCurrent() || !this.#slideElements.has(index)) return
+      // An animation or collection teardown may already have blurred the
+      // outgoing control. Prefer live focus, otherwise use the retired owner.
+      const focused = this.#focusedSlideControl() ?? retiredFocus
       this.#showSlide(index)
       this.#preloadNeighbors()
       if (!isCurrent()) return
@@ -1475,6 +1486,20 @@ export class Expose {
         if (this.#slideElements.get(index) !== previousEntry) this.#activateMedia(index)
         this.#syncNavigation()
       }
+      if (!isCurrent()) return
+      if (focused) {
+        const retained = this.#slideElements.get(index)?.el.contains(focused)
+        if (!retained) this.#repairControlFocus(focused)
+        else if (!this.#document.activeElement || this.#document.activeElement === this.#document.body) {
+          // A released custom element may be reused by the new slide. Restore
+          // its focused control if possible; a disabled control needs fallback.
+          this.#repairControlFocus(focused, focused)
+          if (isCurrent() && (!this.#document.activeElement || this.#document.activeElement === this.#document.body)) {
+            this.#repairControlFocus(focused)
+          }
+        }
+      }
+      if (!isCurrent()) return
       this.#updateToolbar()
       if (isCurrent()) this.#events.emit('slide:change', { index, slide: this.#slides[index] })
     } finally {
