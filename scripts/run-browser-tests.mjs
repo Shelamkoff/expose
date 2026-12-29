@@ -280,7 +280,7 @@ try {
             if (type === 'touchstart' || type === 'touchend' || type === 'touchcancel') trace.touchEnded = event.touches.length === 0
             trace.events.push({ type, id: event.pointerId, primary: event.isPrimary,
               target: event.target.className, tag: event.target.tagName, detail: event.detail,
-              touches: event.touches?.length, time: event.timeStamp })
+              trusted: event.isTrusted, touches: event.touches?.length, time: event.timeStamp })
           }, { capture: true })
         }
       }, backdropSource.small)
@@ -305,13 +305,26 @@ try {
       } catch (error) {
         throw new Error(`Pinch did not settle: ${JSON.stringify(await touchDiagnostic())}`, { cause: error })
       }
+      // Chromium can suppress the click following an immediate post-pinch
+      // touch even after all contacts end. Exercise a separate deliberate
+      // tap rather than demanding dismissal without a native click.
+      await touchPage.waitForTimeout(600)
+      const clicksBeforeTap = await touchPage.evaluate(() => {
+        if (!window.touchBackdropGallery.isOpen() || window.touchBackdropZoom.getScale() <= 1) {
+          throw new Error('The completed pinch unexpectedly dismissed or reset the gallery')
+        }
+        return window.touchBackdropTrace.events.filter(event => event.type === 'click' && event.trusted).length
+      })
       await touch('touchStart', [[cx - 140, 120, 3]])
       await touch('touchEnd', [])
       try {
-        await touchPage.waitForFunction(() => !window.touchBackdropGallery.isOpen() && document.activeElement === document.querySelector('#focus-origin'))
+        await touchPage.waitForFunction(previousClicks =>
+          window.touchBackdropTrace.events.filter(event => event.type === 'click' && event.trusted).length > previousClicks
+          && !window.touchBackdropGallery.isOpen() && document.activeElement === document.querySelector('#focus-origin'), clicksBeforeTap)
       } catch (error) {
-        throw new Error(`Distinct post-pinch backdrop tap did not close and restore focus: ${JSON.stringify(await touchDiagnostic())}`, { cause: error })
+        throw new Error(`Distinct post-pinch backdrop tap did not emit a native click, close and restore focus: ${JSON.stringify(await touchDiagnostic())}`, { cause: error })
       }
+      console.log('Separate post-pinch backdrop tap emitted a trusted click and restored focus')
       if (touchErrors.length) throw new Error(touchErrors.join('\n'))
       console.log('Native touch swipe, pinch and separate backdrop taps passed (4 cases)')
     } finally {
