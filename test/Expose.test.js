@@ -480,6 +480,21 @@ test('last gallery restores focus even if underlying gallery closed first', asyn
   }
 }))
 
+test('closing the lower gallery restores host focus when cleanup destroys the top gallery', async () => withDOM(async ({ document, button }) => {
+  const upper = new Expose(slides(1), { animation: 'none' })
+  const lower = new Expose([{
+    src: () => ({ element: document.createElement('article'), destroy: () => upper.destroy() }),
+  }], { animation: 'none' })
+  try {
+    await lower.open()
+    await upper.open()
+    await lower.close()
+    assert.equal(lower.isOpen(), false)
+    assert.equal(upper.isOpen(), false)
+    assert.equal(document.activeElement, button)
+  } finally { upper.destroy(); lower.destroy() }
+}))
+
 test('plugin swipe claim prevents navigation and is released on cleanup', async () => withDOM(async ({ document }) => {
   let gestures
   const gallery = new Expose(slides(2), {

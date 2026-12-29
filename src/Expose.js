@@ -1132,13 +1132,13 @@ export class Expose {
         this.#bodyScrollLocked = false
       }
 
-      if (wasTopmost) {
-        const underneath = lastItem(state.instances)
-        if (underneath?.#overlay) {
-          restoreFocus(document, previousFocus, underneath.#overlay)
-        } else {
-          restoreFocus(document, state.rootFocus)
-        }
+      const underneath = lastItem(state.instances)
+      // Cleanup can synchronously close the top gallery while this lower
+      // gallery is still tearing down. The final removal owns host focus.
+      if (!underneath) {
+        restoreFocus(document, state.rootFocus)
+      } else if (wasTopmost && underneath.#overlay && !underneath.#releasingResources) {
+        restoreFocus(document, previousFocus, underneath.#overlay)
       }
       if (state.instances.length === 0) {
         state.rootFocus = null
