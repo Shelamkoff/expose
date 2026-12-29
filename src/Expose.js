@@ -312,6 +312,9 @@ export class Expose {
   /** @type {Map<number, { el: HTMLElement, transformEl: HTMLElement, contentEl: HTMLElement, cleanup?: () => void }>} */
   #slideElements = new Map()
 
+  /** @type {WeakSet<HTMLElement>} Media activated during this wrapper's current selection. */
+  #activeMedia = new WeakSet()
+
   /** @type {Map<number, number>} In-flight slide indices and their lifecycle generations. */
   #renderingSlides = new Map()
 
@@ -912,7 +915,7 @@ export class Expose {
           return
         }
         this.#currentIndex = Math.max(0, Math.min(this.#currentIndex, this.#slides.length - 1))
-        this.#publishSlide(generation, true, undefined, retiredFocus)
+        this.#publishSlide(generation, true, retiredFocus)
         if (!isCurrent()) return
       } finally {
         this.#publishingSlide = publishing
@@ -966,7 +969,6 @@ export class Expose {
     // Removal is a synchronous mutation transaction. Nested removal or
     // replacement from a renderer callback invalidates this operation.
     const generation = ++this.#lifecycleVersion
-    const previousEntry = this.#slideElements.get(this.#currentIndex)
     const removed = this.#slideElements.get(index)
     const retiredFocus = removed ? this.#focusedSlideControl(removed.el) : null
     if (removed) {
@@ -1010,7 +1012,7 @@ export class Expose {
     this.#resetPluginCollections()
 
     if (this.#isOpen) {
-      this.#publishSlide(generation, true, previousEntry, retiredFocus)
+      this.#publishSlide(generation, true, retiredFocus)
     }
     if (this.#destroyed || this.#closing || this.#lifecycleVersion !== generation) return
     this.#events.emit('slides:change', { slides: this.getSlides() })
@@ -1442,6 +1444,7 @@ export class Expose {
   }
 
   #disposeSlideEntry(entry) {
+    this.#activeMedia.delete(entry.el)
     try {
       const pending = entry.cleanup?.()
       if (pending && typeof pending.then === 'function') {
@@ -1567,7 +1570,11 @@ export class Expose {
 
   #activateMedia(index) {
     const entry = this.#slideElements.get(index)
-    if (!entry) return
+    if (!entry || this.#activeMedia.has(entry.el)) return
+    // Reserve this visit before activating native media. A nested collection
+    // publication may already have activated the wrapper during open().
+    // The superseded opening continuation must not resume a user-paused video.
+    this.#activeMedia.add(entry.el)
     for (const iframe of entry.el.querySelectorAll('iframe[data-expose-src]')) {
       if (iframe.dataset.exposeActive === 'true') continue
       iframe.src = iframe.dataset.exposeSrc
@@ -1636,7 +1643,7 @@ export class Expose {
       if (stillCurrent) this.#isAnimating = false
     }
 
-    this.#publishSlide(lifecycleVersion, false, undefined, retiredFocus)
+    this.#publishSlide(lifecycleVersion, false, retiredFocus)
   }
 
   #focusedSlideControl(container = this.#slideContainer) {
@@ -1644,7 +1651,7 @@ export class Expose {
     return active && container?.contains(active) ? active : null
   }
 
-  #publishSlide(generation, collectionChanged, previousEntry = undefined, retiredFocus = null) {
+  #publishSlide(generation, collectionChanged, retiredFocus = null) {
     const isCurrent = () => !this.#destroyed && this.#isOpen && !this.#closing
       && this.#lifecycleVersion === generation && this.#slideContainer !== null
     if (!isCurrent()) return
@@ -1663,9 +1670,10 @@ export class Expose {
       this.#evictOutsideWindow()
       if (!isCurrent()) return
       if (collectionChanged) {
-        // A structural mutation may shift indices without changing the
-        // selected media resource. Preserve its playback state in that case.
-        if (this.#slideElements.get(index) !== previousEntry) this.#activateMedia(index)
+        // A retained wrapper may already own the current activation, or a
+        // mutation during open() may publish it before its first activation.
+        // Activate once per visit, before exposing the selected media to callbacks.
+        this.#activateMedia(index)
         this.#syncNavigation()
       }
       if (!isCurrent()) return
@@ -1769,6 +1777,7 @@ export class Expose {
    * @param {HTMLElement} el
    */
   #stopMedia(el) {
+    this.#activeMedia.delete(el)
     for (const video of el.querySelectorAll('video')) video.pause()
     for (const iframe of el.querySelectorAll('iframe[data-expose-src]')) {
       iframe.dataset.exposeActive = 'false'

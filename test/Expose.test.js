@@ -2370,3 +2370,58 @@ test('a reentrant fresh stacked open joins the exit without reviving the cancele
     assert.equal(document.documentElement.classList.contains('expose-noscroll'), false)
   } finally { document.fullscreenElement = null; b.destroy(); a.destroy() }
 }))
+
+for (const trigger of ['selected-load', 'preloaded-load', 'retained-removal']) {
+  test('opening media activation belongs to the current wrapper after ' + trigger, async () => withDOM(async ({ document }) => {
+    const [image, neighbor] = slides(2)
+    const source = { src: { type: 'video', url: '/local.webm', autoplay: true, muted: true } }
+    const originalCreate = document.createElement
+    const plays = []
+    document.createElement = tag => {
+      const element = originalCreate(tag)
+      if (tag === 'video') {
+        element.paused = true
+        element.play = () => { plays.push(element); element.paused = false; return Promise.resolve() }
+      }
+      return element
+    }
+    const gallery = new Expose(trigger === 'retained-removal' ? [source, image, neighbor] : [image, neighbor],
+      { animation: 'none', preload: 1, loop: false })
+    const active = () => document.querySelectorAll('.expose__slide')
+      .find(element => element.style.display !== 'none')?.querySelector('video')
+    let replaced = false
+    let selected
+    let playsAtChange
+    gallery.on('slide:load', ({ index }) => {
+      if (replaced || index !== (trigger === 'preloaded-load' ? 1 : 0)) return
+      replaced = true
+      if (trigger === 'retained-removal') gallery.removeSlide(1)
+      else gallery.setSlides([source, image])
+    })
+    gallery.on('slide:change', () => {
+      if (selected || !active()) return
+      selected = active()
+      playsAtChange = plays.length
+      selected.pause()
+    })
+    try {
+      await gallery.open()
+      assert.equal(playsAtChange, 1, 'current media must activate before the replacement publishes its selection')
+      assert.equal(active(), selected)
+      assert.equal(plays.length, 1, 'retired opening work must not resume a manually paused current video')
+      assert.equal(selected.paused, true)
+      await gallery.goTo(1)
+      assert.equal(selected.paused, true)
+      await gallery.goTo(0)
+      assert.equal(active(), selected, 'preloaded wrapper should be retained on revisit')
+      assert.equal(plays.length, 2, 'leaving the selection retires its activation lease')
+      assert.equal(selected.paused, false)
+      await gallery.close()
+      assert.equal(selected.paused, true)
+      await gallery.open(0)
+      assert.notEqual(active(), selected)
+      assert.equal(plays.length, 3, 'a new overlay activates its new video once')
+      assert.equal(active().paused, false)
+    } finally { gallery.destroy() }
+  }))
+}

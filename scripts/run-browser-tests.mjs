@@ -636,6 +636,145 @@ try {
     console.log('Responsive zoom pan stayed visible after shrinking and growing in six native cases')
   } finally { await resizePage.close() }
 
+  // The actual selected media is activated once, even when a synchronous
+  // slide:load handler replaces the collection during the original open().
+  // The committed replacement's slide:change handler may pause its video.
+  // Synthetic 6s silent VP8 fixture, generated with:
+  // ffmpeg -f lavfi -i color=c=navy:s=160x90:r=10:d=6 -an -c:v libvpx -threads 1 silent-clip.webm
+  const mediaActivationPage = await newFixturePage(browser, { viewport: { width: 1000, height: 750 } })
+  const mediaActivationUrl = `http://${host}:${port}/__expose_media_activation__`
+  const mediaFrameUrl = `http://${host}:${port}/__expose_media_frame__`
+  const mediaActivationDocument = `<!doctype html><meta charset="utf-8">
+    <link rel="stylesheet" href="/styles/expose.css">
+    <script type="importmap">{"imports":{"@shelamkoff/event-bus":"/node_modules/@shelamkoff/event-bus/dist/index.js"}}</script>
+    <button id="outside">Open</button>`
+  await mediaActivationPage.route(mediaActivationUrl, route => route.fulfill({ contentType: 'text/html', body: mediaActivationDocument }))
+  await mediaActivationPage.route(mediaFrameUrl, route => route.fulfill({ contentType: 'text/html', body: '<button>Local frame content</button>' }))
+  const mediaActivationErrors = []
+  mediaActivationPage.on('pageerror', error => mediaActivationErrors.push(error.message))
+  try {
+    let mediaActivationCases = 0
+    for (const realm of ['document', 'iframe']) {
+      await mediaActivationPage.goto(mediaActivationUrl)
+      let frame = mediaActivationPage.mainFrame()
+      if (realm === 'iframe') {
+        await mediaActivationPage.evaluate(src => {
+          const iframe = document.createElement('iframe')
+          iframe.id = 'media-activation-scope'
+          iframe.src = src
+          iframe.style.cssText = 'width:850px;height:650px'
+          document.body.append(iframe)
+        }, mediaActivationUrl)
+        const owner = await mediaActivationPage.locator('#media-activation-scope').elementHandle()
+        frame = await owner.contentFrame()
+        await frame.waitForURL(mediaActivationUrl)
+        await frame.waitForLoadState()
+      }
+      const result = await frame.evaluate(async frameUrl => {
+        const { Expose } = await import('/src/index.js')
+        const response = await fetch('/tests/browser/silent-clip.webm')
+        if (!response.ok) throw new Error('Missing local silent media fixture')
+        const url = URL.createObjectURL(new Blob([await response.arrayBuffer()], { type: 'video/webm' }))
+        const canvas = document.createElement('canvas')
+        canvas.width = canvas.height = 40
+        const context = canvas.getContext('2d')
+        context.fillStyle = '#d52b39'
+        context.fillRect(0, 0, 40, 40)
+        const img = { src: canvas.toDataURL(), caption: 'Image' }
+        const media = { src: { type: 'video', url, autoplay: true, muted: true, loop: true }, caption: 'Video' }
+        const embed = { src: { type: 'iframe', url: frameUrl, title: 'Local frame' } }
+        const originalPlay = HTMLMediaElement.prototype.play
+        const receipts = []
+        HTMLMediaElement.prototype.play = function (...args) {
+          receipts.push(this)
+          return Reflect.apply(originalPlay, this, args)
+        }
+        const inspectVideo = () => [...document.querySelectorAll('.expose__slide')]
+          .find(slide => slide.style.display !== 'none')?.querySelector('video')
+        const wait = async (predicate, label) => {
+          const deadline = performance.now() + 4000
+          do {
+            if (predicate()) return
+            await new Promise(resolve => setTimeout(resolve, 20))
+          } while (performance.now() < deadline)
+          throw new Error('Local media not ready: ' + label)
+        }
+        const cases = []
+        try {
+          for (const trigger of ['selected-load', 'preloaded-load', 'retained-removal', 'after-open', 'normal']) {
+            receipts.length = 0
+            const initial = trigger === 'retained-removal' ? [media, img, embed]
+              : trigger === 'normal' ? [media, embed] : [img, img]
+            const gallery = new Expose(initial, { animation: 'none', preload: 1, loop: false })
+            let replaced = false
+            let pausedVideo
+            let atChange
+            gallery.on('slide:load', ({ index }) => {
+              if (replaced || !['selected-load', 'preloaded-load', 'retained-removal'].includes(trigger)
+                || index !== (trigger === 'preloaded-load' ? 1 : 0)) return
+              replaced = true
+              if (trigger === 'retained-removal') gallery.removeSlide(1)
+              else gallery.setSlides([media, embed])
+            })
+            gallery.on('slide:change', () => {
+              const video = inspectVideo()
+              if (trigger === 'normal' || pausedVideo || !video) return
+              pausedVideo = video
+              atChange = receipts.length
+              video.pause()
+            })
+            try {
+              await gallery.open()
+              if (trigger === 'after-open') gallery.setSlides([media, embed])
+              const video = inspectVideo()
+              if (!video) throw new Error('Replacement did not publish an active video')
+              await wait(() => video.readyState >= 2 && video.duration > 0, trigger)
+              if (trigger !== 'normal') {
+                if (atChange !== 1 || pausedVideo !== video || receipts.length !== 1 || !video.paused) {
+                  throw new Error('Retired opening work resumed a manually paused video: ' +
+                    JSON.stringify({ trigger, atChange, calls: receipts.length, paused: video.paused }))
+                }
+              } else {
+                await wait(() => !video.paused && video.currentTime > 0, 'normal autoplay')
+                if (receipts.length !== 1) throw new Error('Initial autoplay did not activate exactly once')
+              }
+              const iframe = document.querySelector('.expose iframe')
+              if (!iframe || iframe.src !== 'about:blank') throw new Error('Preloaded iframe loaded before selection')
+              await gallery.goTo(1)
+              if (!video.paused || iframe.getAttribute('src') !== frameUrl || iframe.dataset.exposeActive !== 'true') {
+                throw new Error('Leaving video did not pause it or activate the iframe')
+              }
+              await gallery.goTo(0)
+              await wait(() => !video.paused && video.currentTime > 0, 'revisit autoplay')
+              if (inspectVideo() !== video || receipts.length !== 2 || iframe.src !== 'about:blank'
+                || iframe.dataset.exposeActive !== 'false') throw new Error('Retained media did not reactivate exactly once on revisit')
+              await gallery.close()
+              if (video.isConnected || !video.paused || video.hasAttribute('src') || iframe.isConnected
+                || document.querySelector('.expose')) throw new Error('Close did not retire media resources')
+              await gallery.open(0)
+              const reopened = inspectVideo()
+              await wait(() => reopened && !reopened.paused && reopened.currentTime > 0, 'reopen autoplay')
+              if (reopened === video || receipts.length !== 3) throw new Error('Reopened media was not a new activation')
+              gallery.destroy()
+              if (reopened.isConnected || !reopened.paused || reopened.hasAttribute('src') || document.querySelector('.expose')) {
+                throw new Error('Destroy did not retire reopened media')
+              }
+              cases.push(trigger)
+            } finally { gallery.destroy() }
+          }
+        } finally {
+          HTMLMediaElement.prototype.play = originalPlay
+          URL.revokeObjectURL(url)
+        }
+        return cases
+      }, mediaFrameUrl)
+      if (result.length !== 5) throw new Error('Missing native media activation scenarios')
+      mediaActivationCases += result.length
+    }
+    if (mediaActivationErrors.length) throw new Error(mediaActivationErrors.join('\n'))
+    console.log(`Current media activation preserved manual pause, revisit and owned teardown in ${mediaActivationCases} native cases`)
+  } finally { await mediaActivationPage.close() }
+
   const backdropFrameUrl = `http://${host}:${port}/__expose_backdrop_frame__`
   await page.route(backdropFrameUrl, route => route.fulfill({ contentType: 'text/html',
     body: '<button>Frame action</button>' }))
