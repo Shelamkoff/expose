@@ -826,6 +826,7 @@ export class Expose {
     // Removal is a synchronous mutation transaction. Nested removal or
     // replacement from a renderer callback invalidates this operation.
     const generation = ++this.#lifecycleVersion
+    const previousEntry = this.#slideElements.get(this.#currentIndex)
     const removed = this.#slideElements.get(index)
     if (removed) {
       // Unregister ownership before invoking application-defined teardown.
@@ -866,7 +867,7 @@ export class Expose {
     this.#slideElements = newMap
 
     if (this.#isOpen) {
-      this.#publishSlide(generation, true)
+      this.#publishSlide(generation, true, previousEntry)
     }
     if (this.#destroyed || this.#closing || this.#lifecycleVersion !== generation) return
     this.#events.emit('slides:change', { slides: this.getSlides() })
@@ -1353,7 +1354,7 @@ export class Expose {
     this.#publishSlide(lifecycleVersion, false)
   }
 
-  #publishSlide(generation, collectionChanged) {
+  #publishSlide(generation, collectionChanged, previousEntry = undefined) {
     const isCurrent = () => !this.#destroyed && this.#isOpen && !this.#closing
       && this.#lifecycleVersion === generation && this.#slideContainer !== null
     if (!isCurrent()) return
@@ -1369,7 +1370,9 @@ export class Expose {
       this.#evictOutsideWindow()
       if (!isCurrent()) return
       if (collectionChanged) {
-        this.#activateMedia(index)
+        // A structural mutation may shift indices without changing the
+        // selected media resource. Preserve its playback state in that case.
+        if (this.#slideElements.get(index) !== previousEntry) this.#activateMedia(index)
         this.#syncNavigation()
       }
       this.#updateToolbar()

@@ -198,6 +198,35 @@ test('removing a preloaded slide does not resurrect it when its cleanup appends 
   } finally { gallery.destroy() }
 }))
 
+test('removing neighboring slides does not resume a manually paused autoplay video', async () => withDOM(async ({ document }) => {
+  const [before, after] = slides(2)
+  const selected = { src: { type: 'video', url: '/local.mp4', autoplay: true } }
+  const replacement = { src: { type: 'video', url: '/next.mp4', autoplay: true } }
+  const gallery = new Expose([before, selected, after, replacement], { animation: 'none', preload: 1, loop: false })
+  try {
+    await gallery.open(1)
+    const activeVideo = () => document.querySelectorAll('.expose__slide')
+      .find(el => el.style.display !== 'none')?.querySelector('video')
+    const video = activeVideo()
+    assert.equal(video.paused, false)
+    video.pause()
+    let resumes = 0
+    video.play = () => { resumes++; video.paused = false; return Promise.resolve() }
+    gallery.removeSlide(2)
+    assert.equal(activeVideo(), video)
+    assert.equal(video.paused, true)
+    gallery.removeSlide(0)
+    assert.equal(gallery.getSlide(), selected)
+    assert.equal(activeVideo(), video)
+    assert.equal(video.paused, true)
+    assert.equal(resumes, 0)
+    gallery.removeSlide(0)
+    assert.equal(gallery.getSlide(), replacement)
+    assert.notEqual(activeVideo(), video)
+    assert.equal(activeVideo().paused, false)
+  } finally { gallery.destroy() }
+}))
+
 test('rendered slide count remains limited when traversing a large gallery', async () => withDOM(async ({ document }) => {
   const gallery = new Expose(slides(80), { preload: 1, animation: 'none', loop: false })
   try {
