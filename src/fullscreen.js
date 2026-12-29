@@ -1,15 +1,27 @@
-// A plugin close handler and DOM teardown can run before the browser
-// updates fullscreenElement. Only issue one exit for that overlay at a time.
-const exiting = new WeakSet()
+// A plugin close handler, DOM teardown and another gallery's admission
+// can overlap. Share the actual native exit without returning early to a
+// caller that needs fullscreen to have really ended.
+const exiting = new WeakMap()
 
 export async function exitOverlayFullscreen(document, overlay) {
-  if (!overlay || exiting.has(overlay) || document?.fullscreenElement !== overlay) return
-  exiting.add(overlay)
+  if (!overlay) return
+  const pending = exiting.get(overlay)
+  if (pending) return pending
+  if (document?.fullscreenElement !== overlay) return
+  let resolve
+  let reject
+  const operation = new Promise((complete, fail) => { resolve = complete; reject = fail })
+  exiting.set(overlay, operation)
+  const clear = () => { if (exiting.get(overlay) === operation) exiting.delete(overlay) }
+  operation.then(clear, clear)
+  // Publish the shared operation before calling the native API so even
+  // synchronous host reentry cannot issue a second exit for this overlay.
   try {
-    await document.exitFullscreen()
-  } finally {
-    exiting.delete(overlay)
+    Promise.resolve(document.exitFullscreen()).then(resolve, reject)
+  } catch (error) {
+    reject(error)
   }
+  return operation
 }
 
 export function releaseFullscreen(document, overlay) {

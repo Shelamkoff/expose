@@ -82,6 +82,87 @@ try {
   }
   console.log('Browser lifecycle passed:', result)
 
+  // A sibling overlay cannot cover a lower gallery in the browser's
+  // fullscreen top layer. The next open must await actual native exit
+  // before it owns document focus, keyboard input or visible controls.
+  if (engineName === 'chromium') {
+    for (const kind of ['document', 'iframe']) {
+      const fullscreenPage = await newFixturePage(browser, { viewport: { width: 800, height: 500 }, reducedMotion: 'reduce' })
+      const fullscreenUrl = `http://${host}:${port}/__expose_fullscreen_stack__`
+      await fullscreenPage.route(fullscreenUrl, route => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+        <link rel="stylesheet" href="/styles/expose.css">
+        <script type="importmap">{"imports":{"@shelamkoff/event-bus":"/node_modules/@shelamkoff/event-bus/dist/index.js"}}</script>
+        <button id="stack-opener">Open gallery</button>` }))
+      const fullscreenErrors = []
+      fullscreenPage.on('pageerror', error => fullscreenErrors.push(error.message))
+      try {
+        await fullscreenPage.goto(fullscreenUrl)
+        await fullscreenPage.evaluate(async kind => {
+          const { Expose, createFullscreen } = await import('/src/index.js')
+          let doc = document
+          if (kind === 'iframe') {
+            const frame = document.createElement('iframe')
+            frame.id = 'fullscreen-scope'
+            frame.allowFullscreen = true
+            frame.style.cssText = 'width:720px;height:420px;display:block'
+            const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }))
+            frame.srcdoc = '<!doctype html><link rel="stylesheet" href="/styles/expose.css"><button id="stack-opener">Open gallery</button>'
+            document.body.appendChild(frame)
+            await loaded
+            doc = frame.contentDocument
+          }
+          const source = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR42mNk+M/wHwAF/gL+Av7lWQAAAABJRU5ErkJggg=='
+          const slides = Array.from({ length: 3 }, (_, index) => ({ src: source, alt: `Synthetic image ${index + 1}` }))
+          const a = new Expose(slides, { ownerDocument: doc, animation: 'none', plugins: [createFullscreen()] })
+          const b = new Expose(slides, { ownerDocument: doc, animation: 'none' })
+          const events = []
+          a.on('fullscreen:change', event => events.push(event.active))
+          const opener = doc.querySelector('#stack-opener')
+          opener.focus()
+          await a.open()
+          const aRoot = doc.querySelector('.expose')
+          aRoot.dataset.owner = 'a'
+          window.fullscreenStack = { a, b, doc, aRoot, opener, events, async openB() {
+            await b.open()
+            const bRoot = [...doc.querySelectorAll('.expose')].find(root => root !== aRoot)
+            bRoot.dataset.owner = 'b'
+            const close = bRoot.querySelector('[aria-label="Close"]') ?? bRoot.querySelector('.expose__close')
+            const rect = close.getBoundingClientRect()
+            const hit = doc.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+            if (doc.fullscreenElement || !b.isOpen() || !a.isOpen() || !bRoot.contains(doc.activeElement)
+              || !bRoot.contains(hit) || b.getIndex() !== 0 || a.getIndex() !== 0) {
+              throw new Error(`Stack admission did not expose and focus the actual upper gallery (${kind}): ${JSON.stringify({
+                fullscreen: doc.fullscreenElement?.dataset.owner, focus: doc.activeElement?.closest('.expose')?.dataset.owner,
+                hit: hit?.closest('.expose')?.dataset.owner, a: a.isOpen(), b: b.isOpen(), index: b.getIndex(), events,
+              })}`)
+            }
+          } }
+        }, kind)
+        const controls = kind === 'iframe' ? fullscreenPage.frameLocator('#fullscreen-scope') : fullscreenPage
+        // The actual browser Fullscreen API needs a trusted activation.
+        await controls.getByRole('button', { name: 'Fullscreen', exact: true }).click()
+        await fullscreenPage.waitForFunction(() => window.fullscreenStack.doc.fullscreenElement === window.fullscreenStack.aRoot
+          && window.fullscreenStack.events.includes(true))
+        await fullscreenPage.evaluate(() => window.fullscreenStack.openB())
+        await fullscreenPage.waitForFunction(() => window.fullscreenStack.events.includes(false))
+        await fullscreenPage.keyboard.press('ArrowRight')
+        await fullscreenPage.waitForFunction(() => window.fullscreenStack.b.getIndex() === 1)
+        if (await fullscreenPage.evaluate(() => window.fullscreenStack.a.getIndex() !== 0)) throw new Error('Lower gallery consumed upper navigation')
+        await controls.locator('.expose[data-owner="b"]').getByRole('button', { name: 'Close', exact: true }).click()
+        await fullscreenPage.waitForFunction(() => !window.fullscreenStack.b.isOpen()
+          && window.fullscreenStack.aRoot.contains(window.fullscreenStack.doc.activeElement))
+        await fullscreenPage.evaluate(() => window.fullscreenStack.a.close())
+        await fullscreenPage.waitForFunction(() => window.fullscreenStack.doc.activeElement === window.fullscreenStack.opener
+          && !window.fullscreenStack.doc.querySelector('.expose') && !window.fullscreenStack.doc.fullscreenElement)
+        if (fullscreenErrors.length) throw new Error(fullscreenErrors.join('\n'))
+      } finally {
+        try { await fullscreenPage.evaluate(() => { window.fullscreenStack?.b.destroy(); window.fullscreenStack?.a.destroy() }) }
+        finally { await fullscreenPage.close() }
+      }
+    }
+    console.log('Native fullscreen exit before stacked open passed (2 owner documents)')
+  }
+
   // Caption and configurable thumbnails must reserve the real footer space
   // rather than cover the media or one another on narrow layouts.
   const footerPage = await newFixturePage(browser, { viewport: { width: 800, height: 600 }, reducedMotion: 'reduce' })

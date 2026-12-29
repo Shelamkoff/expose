@@ -2,7 +2,7 @@ import { EventBus } from '@shelamkoff/event-bus'
 import { SlideRenderer } from './SlideRenderer.js'
 import { AnimationManager } from './AnimationManager.js'
 import { Toolbar } from './Toolbar.js'
-import { releaseFullscreen } from './fullscreen.js'
+import { exitOverlayFullscreen, releaseFullscreen } from './fullscreen.js'
 import { publishCollectionRevision } from './pluginCollection.js'
 import { isToolbarIcon, setToolbarIcon, svgIcon } from './toolbarIcons.js'
 import { lockBodyScroll, unlockBodyScroll, resolveType } from './utils.js'
@@ -259,6 +259,9 @@ export class Expose {
 
   /** @type {Promise<void> | null} */
   #closePromise = null
+
+  /** @type {{ cancel: () => void } | null} Admission awaiting a lower fullscreen exit. */
+  #pendingFullscreenOpen = null
 
   /** Synchronous guard for close reentrancy before the lifecycle task starts. */
   #closing = false
@@ -643,14 +646,46 @@ export class Expose {
    */
   async open(index) {
     this.#assertAlive()
-    if (this.#isOpen || this.#slides.length === 0) return
+    if (this.#isOpen || this.#pendingFullscreenOpen || this.#slides.length === 0) return
 
     const document = this.#document
     if (!document?.body) throw new Error('Expose requires a document with a body')
-    this.#ownerDocument = document
-    const state = modalState(document)
     const raw = index ?? this.#options.startIndex ?? 0
     if (!Number.isInteger(raw)) throw new TypeError('Expose: open index must be an integer')
+
+    const fullscreen = document.fullscreenElement
+    if (fullscreen && modalStates.get(document)?.instances.some(instance => instance.#overlay === fullscreen)) {
+      // A sibling cannot appear above a lower overlay in the browser's
+      // fullscreen top layer. Do not publish any upper modal state until
+      // the native exit of that exact, library-owned overlay has finished.
+      let cancel = () => {}
+      const canceled = new Promise(resolve => { cancel = () => resolve() })
+      const admission = { cancel }
+      this.#pendingFullscreenOpen = admission
+      const current = () => this.#pendingFullscreenOpen === admission && !this.#destroyed
+      try {
+        try {
+          // A canceled caller must not wait for, cancel, or duplicate the
+          // native exit shared with other galleries. The race still observes
+          // a later rejection from the native operation.
+          await Promise.race([exitOverlayFullscreen(document, fullscreen), canceled])
+        } catch (error) {
+          if (!current()) return
+          throw error
+        }
+        if (!current() || this.#slides.length === 0) return
+        // A successful Promise alone does not establish visibility. Never
+        // exit a newer/unrelated fullscreen owner on this admission's behalf.
+        if (document.fullscreenElement) throw new Error('Expose: fullscreen must end before opening another gallery')
+      } finally {
+        if (this.#pendingFullscreenOpen === admission) this.#pendingFullscreenOpen = null
+      }
+    }
+
+    if (!document.body) throw new Error('Expose requires a document with a body')
+    this.#ownerDocument = document
+    // The lower modal may have closed while its native exit was pending.
+    const state = modalState(document)
     this.#currentIndex = Math.max(0, Math.min(raw, this.#slides.length - 1))
     this.#isOpen = true
     ++this.#lifecycleVersion
@@ -719,6 +754,7 @@ export class Expose {
 
   /** Close the gallery. */
   close() {
+    this.#cancelPendingFullscreenOpen()
     if (!this.#isOpen) return Promise.resolve()
     if (this.#closing && this.#closePromise) return this.#closePromise
     this.#closing = true
@@ -831,6 +867,7 @@ export class Expose {
     const nextSlides = [...slides]
     for (const slide of nextSlides) validateSlide(slide)
     const closeOnEmpty = nextSlides.length === 0
+    if (closeOnEmpty) this.#cancelPendingFullscreenOpen()
     this.#slides = nextSlides
     this.#resetPluginCollections()
     // Closed galleries retain the selection, but it must remain valid after
@@ -986,6 +1023,7 @@ export class Expose {
   destroy() {
     if (this.#destroyed) return
     this.#destroyed = true
+    this.#cancelPendingFullscreenOpen()
     this.#lifecycleVersion += 1
     this.#animationController?.abort()
     this.#animationController = null
@@ -1021,6 +1059,12 @@ export class Expose {
     this.#renderer = new SlideRenderer()
     this.#swipeBlocks.clear()
     this.#events.clear()
+  }
+
+  #cancelPendingFullscreenOpen() {
+    const admission = this.#pendingFullscreenOpen
+    this.#pendingFullscreenOpen = null
+    admission?.cancel()
   }
 
   #assertAlive() {

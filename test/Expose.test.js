@@ -2132,3 +2132,241 @@ test('a nested collection supersedes older transform commands without clearing t
     assert.equal(context.getSlideElement().transformEl.style.transform, expected)
   } finally { gallery.destroy() }
 }))
+
+test('stacked open waits for one owned fullscreen exit and only then publishes each gallery', async () => withDOM(async ({ document, button }) => {
+  const a = new Expose(slides(3), { animation: 'none' })
+  const b = new Expose(slides(3), { animation: 'none' })
+  const c = new Expose(slides(3), { animation: 'none' })
+  const opened = []
+  b.on('open', ({ index }) => opened.push(['b', index]))
+  c.on('open', ({ index }) => opened.push(['c', index]))
+  let finish
+  let exits = 0
+  try {
+    await a.open()
+    const lower = document.querySelector('.expose')
+    document.fullscreenElement = lower
+    document.exitFullscreen = () => { exits++; return new Promise(resolve => { finish = resolve }) }
+    const first = b.open(2)
+    const repeated = b.open(0)
+    const second = c.open(1)
+    assert.equal(exits, 1, 'both admissions share the native exit')
+    assert.equal(b.isOpen(), false)
+    assert.equal(c.isOpen(), false)
+    assert.equal(b.getIndex(), -1)
+    assert.equal(c.getIndex(), -1)
+    assert.equal(document.activeElement, lower)
+    assert.deepEqual(document.querySelectorAll('.expose'), [lower])
+    assert.deepEqual(opened, [])
+    await repeated
+    document.fullscreenElement = null
+    finish()
+    await Promise.all([first, second])
+    const [aRoot, bRoot, cRoot] = document.querySelectorAll('.expose')
+    assert.equal(aRoot, lower)
+    assert.equal(document.activeElement, cRoot)
+    assert.deepEqual(opened, [['b', 2], ['c', 1]])
+    assert.equal(b.getIndex(), 2)
+    assert.equal(c.getIndex(), 1)
+    await c.close()
+    assert.equal(document.activeElement, bRoot)
+    await b.close()
+    assert.equal(document.activeElement, lower)
+    await a.close()
+    assert.equal(document.activeElement, button)
+  } finally { document.fullscreenElement = null; c.destroy(); b.destroy(); a.destroy() }
+}))
+
+for (const mode of ['throw', 'reject', 'unchanged', 'replacement']) {
+  test(`stacked open leaves the lower gallery owned when fullscreen exit ${mode}`, async () => withDOM(async ({ document, button }) => {
+    const a = new Expose(slides(2), { animation: 'none' })
+    const b = new Expose(slides(2), { animation: 'none' })
+    let opened = 0
+    b.on('open', () => opened++)
+    let exits = 0
+    try {
+      await a.open()
+      const lower = document.querySelector('.expose')
+      const replacement = document.createElement('video')
+      document.fullscreenElement = lower
+      document.exitFullscreen = () => {
+        exits++
+        if (mode === 'throw') throw new Error('exit failed')
+        if (mode === 'reject') return Promise.reject(new Error('exit failed'))
+        if (mode === 'replacement') document.fullscreenElement = replacement
+        return Promise.resolve()
+      }
+      await assert.rejects(b.open())
+      assert.equal(exits, 1)
+      assert.equal(b.isOpen(), false)
+      assert.equal(b.getIndex(), -1)
+      assert.equal(opened, 0)
+      assert.equal(a.isOpen(), true)
+      assert.equal(document.activeElement, lower)
+      assert.deepEqual(document.querySelectorAll('.expose'), [lower])
+      assert.equal(document.fullscreenElement, mode === 'replacement' ? replacement : lower)
+      if (mode === 'replacement') document.fullscreenElement = null
+      else document.exitFullscreen = async () => { exits++; document.fullscreenElement = null }
+      await b.open()
+      assert.equal(exits, mode === 'replacement' ? 1 : 2)
+      assert.equal(opened, 1, 'failed admission remains retryable against the same lower owner')
+      await b.close(); await a.close()
+      assert.equal(document.activeElement, button)
+    } finally { document.fullscreenElement = null; b.destroy(); a.destroy() }
+  }))
+}
+
+for (const mode of ['close', 'destroy', 'empty', 'empty-append', 'reopen', 'replace']) {
+  test(`pending stacked open respects ${mode} before the native fullscreen exit settles`, async () => withDOM(async ({ document, button }) => {
+    const a = new Expose(slides(3), { animation: 'none' })
+    const b = new Expose(slides(3), { animation: 'none' })
+    let finish
+    let exits = 0
+    const opened = []
+    b.on('open', ({ index }) => opened.push(index))
+    try {
+      await a.open()
+      const lower = document.querySelector('.expose')
+      document.fullscreenElement = lower
+      document.exitFullscreen = () => { exits++; return new Promise(resolve => { finish = resolve }) }
+      const pending = b.open(2)
+      let retiredSettled = false
+      void pending.then(() => { retiredSettled = true })
+      assert.equal(b.isOpen(), false)
+      let replacement
+      if (mode === 'close' || mode === 'reopen') {
+        await b.close()
+        if (mode === 'reopen') replacement = b.open(0)
+      } else if (mode === 'destroy') b.destroy()
+      else if (mode === 'empty' || mode === 'empty-append') {
+        if (mode === 'empty-append') b.once('slides:change', () => b.addSlide(slides(1)[0]))
+        b.setSlides([])
+      } else b.setSlides(slides(1))
+      assert.equal(exits, 1)
+      assert.deepEqual(document.querySelectorAll('.expose'), [lower])
+      assert.equal(document.activeElement, lower)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(retiredSettled, mode !== 'replace', 'canceled open settles before the shared native exit')
+      document.fullscreenElement = null
+      finish()
+      await pending
+      await replacement
+      const admitted = mode === 'reopen' || mode === 'replace'
+      assert.equal(b.isOpen(), admitted)
+      assert.deepEqual(opened, admitted ? [0] : [])
+      if (mode === 'empty-append') assert.equal(b.getSlides().length, 1, 'appended content is for a future explicit open')
+      assert.equal(document.querySelectorAll('.expose').length, admitted ? 2 : 1)
+      if (admitted) await b.close()
+      await a.close()
+      assert.equal(document.activeElement, button)
+    } finally { document.fullscreenElement = null; b.destroy(); a.destroy() }
+  }))
+}
+
+for (const retirement of ['close', 'destroy']) {
+  test(`pending stacked open survives lower gallery ${retirement} without a duplicate fullscreen exit`, async () => withDOM(async ({ document, button }) => {
+    const a = new Expose(slides(2), { animation: 'none', plugins: [createFullscreen()] })
+    const b = new Expose(slides(2), { animation: 'none' })
+    let exits = 0
+    let finish
+    try {
+      await a.open()
+      document.fullscreenElement = document.querySelector('.expose')
+      document.exitFullscreen = () => { exits++; return new Promise(resolve => { finish = resolve }) }
+      const pending = b.open()
+      await a[retirement]()
+      assert.equal(exits, 1)
+      assert.equal(b.isOpen(), false)
+      assert.equal(document.querySelector('.expose'), null)
+      assert.equal(document.activeElement, button)
+      document.fullscreenElement = null
+      finish()
+      await pending
+      assert.equal(b.isOpen(), true)
+      assert.equal(document.querySelectorAll('.expose').length, 1)
+      assert.equal(document.activeElement, document.querySelector('.expose'))
+      await b.close()
+      assert.equal(document.activeElement, button, 'new modal state retains the original host focus')
+    } finally { document.fullscreenElement = null; b.destroy(); a.destroy() }
+  }))
+}
+
+test('stacked admission does not exit an unrelated external fullscreen element', async () => withDOM(async ({ document }) => {
+  const a = new Expose(slides(2), { animation: 'none' })
+  const b = new Expose(slides(2), { animation: 'none' })
+  let exits = 0
+  try {
+    await a.open()
+    const external = document.createElement('video')
+    document.fullscreenElement = external
+    document.exitFullscreen = async () => { exits++; document.fullscreenElement = null }
+    await b.open()
+    assert.equal(exits, 0)
+    assert.equal(document.fullscreenElement, external)
+    await b.close(); await a.close()
+    assert.equal(exits, 0)
+    assert.equal(document.fullscreenElement, external)
+  } finally { document.fullscreenElement = null; b.destroy(); a.destroy() }
+}))
+
+
+for (const mode of ['close', 'destroy']) {
+  test(`canceled stacked open ignores a later fullscreen exit rejection after ${mode}`, async () => withDOM(async ({ document, button }) => {
+    const a = new Expose(slides(2), { animation: 'none' })
+    const b = new Expose(slides(2), { animation: 'none' })
+    let reject
+    try {
+      await a.open()
+      const lower = document.querySelector('.expose')
+      document.fullscreenElement = lower
+      document.exitFullscreen = () => new Promise((_resolve, fail) => { reject = fail })
+      const pending = b.open()
+      let settled = false
+      void pending.then(() => { settled = true })
+      await b[mode]()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(settled, true, 'retired caller must not wait on a delayed native exit')
+      reject(new Error('late exit failure'))
+      await pending
+      assert.equal(b.isOpen(), false)
+      assert.equal(document.activeElement, lower)
+      assert.deepEqual(document.querySelectorAll('.expose'), [lower])
+      document.fullscreenElement = null
+      await a.close()
+      assert.equal(document.activeElement, button)
+    } finally { document.fullscreenElement = null; b.destroy(); a.destroy() }
+  }))
+}
+
+test('a reentrant fresh stacked open joins the exit without reviving the canceled request', async () => withDOM(async ({ document, button }) => {
+  const a = new Expose(slides(3), { animation: 'none' })
+  const b = new Expose(slides(3), { animation: 'none' })
+  let exits = 0
+  let replacement
+  let finish
+  const opened = []
+  b.on('open', ({ index }) => opened.push(index))
+  try {
+    await a.open()
+    document.fullscreenElement = document.querySelector('.expose')
+    document.exitFullscreen = () => {
+      exits++
+      void b.close()
+      replacement = b.open(1)
+      return new Promise(resolve => { finish = resolve })
+    }
+    const retired = b.open(2)
+    assert.equal(exits, 1)
+    assert.equal(b.isOpen(), false)
+    assert.equal(document.querySelectorAll('.expose').length, 1)
+    document.fullscreenElement = null
+    finish()
+    await Promise.all([retired, replacement])
+    assert.deepEqual(opened, [1])
+    assert.equal(b.getIndex(), 1)
+    assert.equal(document.querySelectorAll('.expose').length, 2)
+    await b.close(); await a.close()
+    assert.equal(document.activeElement, button)
+    assert.equal(document.documentElement.classList.contains('expose-noscroll'), false)
+  } finally { document.fullscreenElement = null; b.destroy(); a.destroy() }
+}))
