@@ -830,7 +830,15 @@ export class Expose {
     if (removed) {
       // Unregister ownership before invoking application-defined teardown.
       this.#slideElements.delete(index)
-      this.#disposeSlideEntry(removed)
+      // Until the descriptor is spliced, a nested append can preload this
+      // index again. Reserve it only for this generation: a replacement
+      // collection must still be free to render its own slide at the index.
+      this.#renderingSlides.set(index, generation)
+      try {
+        this.#disposeSlideEntry(removed)
+      } finally {
+        if (this.#renderingSlides.get(index) === generation) this.#renderingSlides.delete(index)
+      }
       if (this.#destroyed || this.#closing || this.#lifecycleVersion !== generation) return
     }
 

@@ -169,6 +169,35 @@ test('removeSlide keeps an open non-preloaded gallery visible', async () => with
   } finally { gallery.destroy() }
 }))
 
+test('removing a preloaded slide does not resurrect it when its cleanup appends a slide', async () => withDOM(async ({ document }) => {
+  const [first, next, appended] = slides(3)
+  let renderCount = 0
+  let cleanupCount = 0
+  const retired = {
+    src: () => {
+      renderCount++
+      return {
+        element: document.createElement('article'),
+        destroy() {
+          if (++cleanupCount === 1) gallery.addSlide(appended)
+        },
+      }
+    },
+  }
+  const gallery = new Expose([first, retired, next], { animation: 'none', preload: 1, loop: false })
+  try {
+    await gallery.open(0)
+    gallery.removeSlide(1)
+    await gallery.goTo(1)
+    assert.deepEqual(gallery.getSlides(), [first, next, appended])
+    assert.equal(gallery.getSlide(), next)
+    const visible = document.querySelectorAll('.expose__slide').filter(el => el.style.display !== 'none')
+    assert.deepEqual(visible.map(el => el.querySelector('img')?.src), [next.src])
+    assert.equal(renderCount, 1)
+    assert.equal(cleanupCount, 1)
+  } finally { gallery.destroy() }
+}))
+
 test('rendered slide count remains limited when traversing a large gallery', async () => withDOM(async ({ document }) => {
   const gallery = new Expose(slides(80), { preload: 1, animation: 'none', loop: false })
   try {
