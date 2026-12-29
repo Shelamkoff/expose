@@ -182,6 +182,7 @@ export class ZoomManager {
 
     if (this.#scale === prev) return
 
+    const inverse = this.#inverseParentTransform()
     // Adjust translation to zoom towards origin point
     if (originX !== undefined && originY !== undefined && this.#target) {
       const rect = this.#target.getBoundingClientRect()
@@ -189,8 +190,9 @@ export class ZoomManager {
       const cy = rect.top + rect.height / 2
 
       const factor = this.#scale / prev
-      this.#translateX += (originX - cx) * (1 - factor)
-      this.#translateY += (originY - cy) * (1 - factor)
+      const [x, y] = this.#localVector(inverse, originX - cx, originY - cy)
+      this.#translateX += x * (1 - factor)
+      this.#translateY += y * (1 - factor)
     }
 
     // Reset translation if zoomed back to 1x
@@ -199,7 +201,7 @@ export class ZoomManager {
       this.#translateY = 0
     }
 
-    this.#clampTranslation()
+    this.#clampTranslation(inverse)
     this.#applyTransform()
     // Rebase external zoom commands, preserving the original span during a pinch.
     if (!fromPinch && this.#pointers.size) this.#rebaseGesture()
@@ -214,7 +216,27 @@ export class ZoomManager {
     this.#target.style.transformOrigin = 'center center'
   }
 
-  #clampTranslation() {
+  #inverseParentTransform() {
+    // Translation lives in the image's local axes; pointer coordinates
+    // are in viewport axes. The transform plugin applies its 2D
+    // rotation/reflection to the enclosing slide-transform wrapper.
+    const wrapper = this.#container?.querySelector('.expose__slide-transform')
+    const matrix = wrapper?.ownerDocument?.defaultView?.getComputedStyle?.(wrapper)?.transform
+    const values = /^matrix\(([^)]+)\)$/.exec(matrix ?? '')?.[1].split(',').map(Number)
+    if (!values || values.length !== 6 || !values.every(Number.isFinite)) return [1, 0, 0, 1]
+    const [a, b, c, d] = values
+    const determinant = a*d - b*c
+    // A flip animation can briefly collapse one axis. Avoid unstable
+    // inverse coordinates until that transform has a usable determinant.
+    if (Math.abs(determinant) < 1e-6) return [1, 0, 0, 1]
+    return [d/determinant, -b/determinant, -c/determinant, a/determinant]
+  }
+
+  #localVector([a, b, c, d], x, y) {
+    return [a*x + c*y, b*x + d*y]
+  }
+
+  #clampTranslation(inverse) {
     if (!this.#target || !this.#container || this.#scale <= 1) {
       this.#translateX = 0
       this.#translateY = 0
@@ -222,8 +244,11 @@ export class ZoomManager {
     }
 
     const rect = this.#container.getBoundingClientRect()
-    const maxTX = Math.max(0, (this.#target.offsetWidth * this.#scale - rect.width) / 2)
-    const maxTY = Math.max(0, (this.#target.offsetHeight * this.#scale - rect.height) / 2)
+    const [a, b, c, d] = inverse
+    const width = Math.abs(a)*rect.width + Math.abs(c)*rect.height
+    const height = Math.abs(b)*rect.width + Math.abs(d)*rect.height
+    const maxTX = Math.max(0, (this.#target.offsetWidth * this.#scale - width) / 2)
+    const maxTY = Math.max(0, (this.#target.offsetHeight * this.#scale - height) / 2)
 
     this.#translateX = clamp(this.#translateX, -maxTX, maxTX)
     this.#translateY = clamp(this.#translateY, -maxTY, maxTY)
@@ -280,9 +305,11 @@ export class ZoomManager {
       this.#setScale(this.#pinchStartScale * ratio, cx, cy, true)
     } else if (this.#isPanning && this.#pointers.size === 1) {
       // Pan
-      this.#translateX = this.#panStartTX + (e.clientX - this.#panStartX)
-      this.#translateY = this.#panStartTY + (e.clientY - this.#panStartY)
-      this.#clampTranslation()
+      const inverse = this.#inverseParentTransform()
+      const [x, y] = this.#localVector(inverse, e.clientX - this.#panStartX, e.clientY - this.#panStartY)
+      this.#translateX = this.#panStartTX + x
+      this.#translateY = this.#panStartTY + y
+      this.#clampTranslation(inverse)
       this.#applyTransform()
     }
   }

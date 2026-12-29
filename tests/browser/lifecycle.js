@@ -447,6 +447,38 @@ async function run() {
   highMinZoom.destroy()
   highMinContainer.remove()
 
+  // Test actual viewport geometry under the transform plugin's 2D wrapper.
+  const panContainer = document.createElement('div')
+  panContainer.style.cssText = 'position:fixed;left:100px;top:100px;width:100px;height:100px;overflow:hidden'
+  const transformWrapper = panContainer.appendChild(document.createElement('div'))
+  transformWrapper.className = 'expose__slide-transform'
+  transformWrapper.style.cssText = 'width:100px;height:100px;transition:none;transform:rotate(90deg)'
+  const panImage = transformWrapper.appendChild(document.createElement('img'))
+  panImage.className = 'expose__image'
+  panImage.src = pixel
+  panImage.style.cssText = 'width:100px;height:100px;max-width:none;max-height:none;transition:none'
+  document.body.appendChild(panContainer)
+  panContainer.setPointerCapture = () => {}
+  panContainer.hasPointerCapture = () => false
+  const panZoom = new ZoomManager({ emit() {} }, { zoomMin: 2, zoomMax: 4 })
+  try {
+    for (const transform of ['rotate(90deg)', 'scaleX(-1)', 'rotate(90deg) scaleX(-1)']) {
+      transformWrapper.style.transform = transform
+      panZoom.attach(panContainer)
+      panZoom.reset()
+      const before = panImage.getBoundingClientRect()
+      const panPointer = (type, x) => panContainer.dispatchEvent(new PointerEvent(type, {
+        pointerId: 7, pointerType: 'touch', isPrimary: true, button: 0, clientX: x, clientY: 150,
+      }))
+      panPointer('pointerdown', 150)
+      panPointer('pointermove', 175)
+      panPointer('pointerup', 175)
+      const after = panImage.getBoundingClientRect()
+      assert(Math.abs(after.left - before.left - 25) < 0.1 && Math.abs(after.top - before.top) < 0.1,
+        'panning did not follow viewport x-axis under ' + transform)
+    }
+  } finally { panZoom.destroy(); panContainer.remove() }
+
   const persistentPlugin = {
     name: 'persistent-button',
     install(context) {

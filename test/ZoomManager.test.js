@@ -63,6 +63,39 @@ test('wheel zoom maintains the displayed anchor after panning', () => {
   manager.destroy()
 })
 
+test('panning and cursor anchoring follow viewport axes after rotation and reflection', () => {
+  for (const [matrix, expectedPan, expectedAnchor] of [
+    ['matrix(0, 1, -1, 0, 0, 0)', [0, -25], [0, -20]],
+    ['matrix(-1, 0, 0, 1, 0, 0)', [-25, 0], [-20, 0]],
+    ['matrix(0, -1, -1, 0, 0, 0)', [0, -25], [0, -20]],
+  ]) {
+    const container = new FakeContainer()
+    const wrapper = { ownerDocument: { defaultView: { getComputedStyle: () => ({ transform: matrix }) } } }
+    container.querySelector = selector => selector === '.expose__slide-transform' ? wrapper : container.image
+    // Keep the modeled viewport center consistent with the parent's linear transform.
+    const [a, b, c, d] = matrix.slice(7, -1).split(',').map(Number)
+    const baseRect = container.image.getBoundingClientRect.bind(container.image)
+    container.image.getBoundingClientRect = () => {
+      const rect = baseRect()
+      const x = rect.left + rect.width / 2 - 50
+      const y = rect.top + rect.height / 2 - 50
+      return { ...rect, left: 50 + a*x + c*y - rect.width/2, top: 50 + b*x + d*y - rect.height/2 }
+    }
+    const manager = new ZoomManager({ emit() {} }, { zoomMin: 2, zoomMax: 4, zoomStep: 0.5 })
+    const translation = () => container.image.style.transform.match(/translate3d\(([^,]+)px, ([^,]+)px, 0\)/).slice(1).map(Number)
+    try {
+      manager.attach(container)
+      container.dispatch('pointerdown')
+      container.dispatch('pointermove', { clientX: 75 })
+      container.dispatch('pointerup', { clientX: 75 })
+      assert.deepEqual(translation(), expectedPan, matrix)
+      container.dispatch('wheel', { clientX: 95, clientY: 50, deltaY: -100 })
+      // A farther-right anchor shifts the center 5px left at 2.5/2.
+      assert.deepEqual(translation(), expectedAnchor, matrix)
+    } finally { manager.destroy() }
+  }
+})
+
 test('pinching acquires and releases a swipe-navigation claim', () => {
   const container = new FakeContainer()
   const claims = []
