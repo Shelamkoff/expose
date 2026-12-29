@@ -262,6 +262,88 @@ async function exerciseFailedMotionReporting(action) {
   }
 }
 
+async function exerciseToolbarRegistrations(slides) {
+  let toolbar
+  let other
+  const actions = new Expose(slides, {
+    animation: 'none',
+    plugins: [
+      { name: 'actions', install(context) { toolbar = context.toolbar } },
+      { name: 'other', install(context) { other = context.toolbar } },
+    ],
+  })
+  try {
+    await actions.open()
+    const iconError = new Error('icon unavailable')
+    let failure
+    try {
+      toolbar.add({ name: 'retry', icon() { throw iconError }, onClick() {} })
+    } catch (error) { failure = error }
+    assert(failure === iconError, 'toolbar did not propagate the original factory error')
+    toolbar.add({ name: 'retry', icon: 'R', onClick() {} })
+    await actions.close()
+    await actions.open()
+    assert(document.querySelector('[data-name="retry"]')?.textContent === 'R',
+      'failed registration prevented retry across open cycles')
+    const calls = []
+    toolbar.add({
+      name: 'toggle', icon: 'T', toggle: true,
+      onStateChange() {
+        toolbar.remove('toggle')
+        toolbar.add({ name: 'toggle', icon: 'N', onClick() { calls.push('new') } })
+      },
+      onClick() { calls.push('old') },
+    })
+    document.querySelector('[data-name="toggle"]').click()
+    document.querySelector('[data-name="toggle"]').click()
+    assert(calls.join() === 'new', 'a button removed by onStateChange still handled the click')
+    toolbar.add({
+      name: 'cancel',
+      icon(doc) {
+        toolbar.remove('cancel')
+        return doc.createElement('span')
+      },
+      onClick() {},
+    })
+    assert(!document.querySelector('[data-name="cancel"]'), 'an unregistered button was mounted by its icon factory')
+    toolbar.add({ name: 'cancel', icon: 'C', onClick() {} })
+    assert(document.querySelector('[data-name="cancel"]')?.textContent === 'C', 'cancelled button blocked reuse')
+    let creates = 0
+    toolbar.add({
+      name: 'replace',
+      icon(doc) {
+        if (++creates === 2) {
+          toolbar.remove('replace')
+          toolbar.add({ name: 'replace', icon: '2', onClick() {} })
+        }
+        return doc.createElement('span')
+      },
+      onClick() {},
+    })
+    await actions.close()
+    await actions.open()
+    const replacements = document.querySelectorAll('[data-name="replace"]')
+    assert(replacements.length === 1 && replacements[0].textContent === '2',
+      'opening a gallery mounted a replacement twice')
+    let duplicate
+    try {
+      toolbar.add({
+        name: 'shared', icon: 'A', onClick() {},
+        get title() {
+          other.add({ name: 'shared', icon: 'B', onClick() {} })
+          return 'A'
+        },
+      })
+    } catch (error) { duplicate = error }
+    assert(duplicate instanceof Error, 'a duplicate name was accepted after reading the button options')
+    toolbar.remove('shared')
+    assert(document.querySelector('[data-name="shared"]')?.textContent === 'B',
+      'rollback removed the registration of another plugin')
+  } finally {
+    actions.destroy()
+  }
+}
+
 async function run() {
   const baselineListeners = activeDocumentListeners()
 
@@ -372,6 +454,8 @@ async function run() {
   assert(document.querySelector('[data-name="persistent"]'), 'plugin toolbar button disappeared after reopen')
   await gallery.close()
   gallery.destroy()
+
+  await exerciseToolbarRegistrations(slides)
 
   const dynamic = new Expose([slides[0]], { animation: 'none', toolbar: ['counter'] })
   await dynamic.open()

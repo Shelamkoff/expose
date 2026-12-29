@@ -416,6 +416,11 @@ export class Expose {
     const assertActive = () => {
       if (!contextActive) throw new Error('Expose: plugin context is inactive')
     }
+    const removeButton = name => {
+      if (!toolbarButtons.delete(name)) return
+      this.#toolbarButtons.delete(name)
+      this.#toolbar?.removeButton(name)
+    }
     const trackSubscription = (unsubscribe) => {
       let active = true
       const tracked = () => {
@@ -480,26 +485,31 @@ export class Expose {
       toolbar: Object.freeze({
         add: (button) => {
           assertActive()
-          if (!button || typeof button.name !== 'string' || button.name.trim() === ''
-            || !isToolbarIcon(button.icon) || typeof button.onClick !== 'function') {
+          // Reading a button option can register another plugin's button.
+          const config = { ...button }
+          assertActive()
+          if (typeof config.name !== 'string' || config.name.trim() === ''
+            || !isToolbarIcon(config.icon) || typeof config.onClick !== 'function') {
             throw new TypeError('Toolbar button requires a non-empty name, an icon, and onClick()')
           }
-          if (this.#toolbarButtons.has(button.name) || this.#options.toolbar.some(
-            item => typeof item === 'object' && item !== null && item.name === button.name,
+          if (this.#toolbarButtons.has(config.name) || this.#options.toolbar.some(
+            item => typeof item === 'object' && item !== null && item.name === config.name,
           )) {
-            throw new Error(`Toolbar button "${button.name}" is already registered`)
+            throw new Error(`Toolbar button "${config.name}" is already registered`)
           }
-          const config = { ...button }
           toolbarButtons.add(config.name)
           this.#toolbarButtons.set(config.name, config)
-          this.#toolbar?.addButton(config)
+          try {
+            this.#toolbar?.addButton(config)
+          } catch (error) {
+            // An icon factory may have replaced its own registration.
+            if (this.#toolbarButtons.get(config.name) === config) removeButton(config.name)
+            throw error
+          }
         },
         remove: (name) => {
           assertActive()
-          if (!toolbarButtons.has(name)) return
-          toolbarButtons.delete(name)
-          this.#toolbarButtons.delete(name)
-          this.#toolbar?.removeButton(name)
+          removeButton(name)
         },
         setToggleState: (name, active) => {
           assertActive()
@@ -525,11 +535,7 @@ export class Expose {
         if (!contextActive) return
         contextActive = false
         for (const unsubscribe of [...subscriptions]) unsubscribe()
-        for (const name of toolbarButtons) {
-          this.#toolbarButtons.delete(name)
-          this.#toolbar?.removeButton(name)
-        }
-        toolbarButtons.clear()
+        for (const name of toolbarButtons) removeButton(name)
         this.#swipeBlocks.delete(swipeClaim)
       },
     }
@@ -980,8 +986,9 @@ export class Expose {
 
     // Toolbar
     this.#toolbar = new Toolbar({ ...this.#options, ownerDocument: document }, { close: () => this.close() })
-    for (const btn of this.#toolbarButtons.values()) {
-      this.#toolbar.addButton(btn)
+    // Buttons added by an icon factory are mounted immediately by toolbar.add().
+    for (const btn of [...this.#toolbarButtons.values()]) {
+      if (this.#toolbarButtons.get(btn.name) === btn) this.#toolbar.addButton(btn)
     }
     this.#toolbar.appendCloseButton()
     this.#overlay.appendChild(this.#toolbar.element)

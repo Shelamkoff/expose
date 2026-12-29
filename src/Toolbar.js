@@ -94,7 +94,7 @@ export class Toolbar {
       || !isToolbarIcon(config.icon) || typeof config.onClick !== 'function') {
       throw new TypeError('Toolbar button requires a non-empty name, an icon, and onClick()')
     }
-    if (this.#buttons.has(config.name)) throw new Error(`Toolbar button "${config.name}" already exists`)
+    if (this.#buttonConfigs.has(config.name)) throw new Error(`Toolbar button "${config.name}" already exists`)
 
     const btn = (this.#el.ownerDocument ?? globalThis.document).createElement('button')
     btn.type = 'button'
@@ -105,9 +105,16 @@ export class Toolbar {
       btn.title = config.title
     }
     btn.setAttribute('aria-label', config.title || config.name)
-    setToolbarIcon(btn, config.icon)
-    if (this.#destroyed || this.#buttons.has(config.name)) throw new Error('Toolbar button owner changed during icon creation')
+    // A factory can unregister this button or replace it before it mounts.
     this.#buttonConfigs.set(config.name, config)
+    try {
+      setToolbarIcon(btn, config.icon)
+    } catch (error) {
+      if (this.#buttonConfigs.get(config.name) === config) this.removeButton(config.name)
+      throw error
+    }
+    if (this.#destroyed) throw new Error('Toolbar button owner changed during icon creation')
+    if (this.#buttonConfigs.get(config.name) !== config) return
 
     if (config.toggle) {
       const active = Boolean(config.active)
@@ -126,6 +133,7 @@ export class Toolbar {
       try {
         if (config.toggle) {
           this.setToggleState(config.name, !this.#toggleStates.get(config.name))
+          if (controller.signal.aborted) return
         }
         const result = config.onClick()
         if (result && typeof result.then === 'function') {
@@ -151,15 +159,13 @@ export class Toolbar {
    */
   removeButton(name) {
     const btn = this.#buttons.get(name)
-    if (btn) {
-      this.#buttonControllers.get(name)?.abort()
-      this.#buttonControllers.delete(name)
-      btn.remove()
-      this.#buttons.delete(name)
-      this.#toggleStates.delete(name)
-      this.#visibilityRules.delete(name)
-      this.#buttonConfigs.delete(name)
-    }
+    this.#buttonControllers.get(name)?.abort()
+    this.#buttonControllers.delete(name)
+    this.#buttons.delete(name)
+    this.#toggleStates.delete(name)
+    this.#visibilityRules.delete(name)
+    this.#buttonConfigs.delete(name)
+    btn?.remove()
   }
 
   /**
