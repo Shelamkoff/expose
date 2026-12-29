@@ -262,18 +262,56 @@ try {
       await touchPage.evaluate(async source => {
         const { Expose, createZoom } = await import('/src/index.js')
         window.touchBackdropGallery.destroy()
+        const opener = document.querySelector('#focus-origin')
+        opener.focus()
+        if (document.activeElement !== opener) throw new Error('Second touch gallery opener was not focused')
         window.touchBackdropZoom = createZoom()
         window.touchBackdropGallery = new Expose([{ src: source }], { animation: 'none', plugins: [window.touchBackdropZoom] })
         await window.touchBackdropGallery.open()
+        const root = document.querySelector('.expose')
+        const trace = { active: new Set(), captured: new Set(), touchEnded: false, events: [] }
+        window.touchBackdropTrace = trace
+        for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'gotpointercapture', 'lostpointercapture', 'touchstart', 'touchend', 'touchcancel', 'click']) {
+          root.addEventListener(type, event => {
+            if (type === 'pointerdown') trace.active.add(event.pointerId)
+            if (type === 'pointerup' || type === 'pointercancel') trace.active.delete(event.pointerId)
+            if (type === 'gotpointercapture') trace.captured.add(event.pointerId)
+            if (type === 'lostpointercapture') trace.captured.delete(event.pointerId)
+            if (type === 'touchstart' || type === 'touchend' || type === 'touchcancel') trace.touchEnded = event.touches.length === 0
+            trace.events.push({ type, id: event.pointerId, primary: event.isPrimary,
+              target: event.target.className, tag: event.target.tagName, detail: event.detail,
+              touches: event.touches?.length, time: event.timeStamp })
+          }, { capture: true })
+        }
       }, backdropSource.small)
       await touch('touchStart', [[cx - 20, cy, 1], [cx + 20, cy, 2]])
       await touch('touchMove', [[cx - 40, cy, 1], [cx + 40, cy, 2]])
       await touch('touchMove', [[cx - 50, cy, 1], [cx + 50, cy, 2]])
       await touch('touchEnd', [])
-      await touchPage.waitForFunction(() => window.touchBackdropGallery.isOpen() && window.touchBackdropZoom.getScale() > 1)
-      await touch('touchStart', [[cx - 140, 120, 1]])
+      // The scale can change before either captured contact is released.
+      // Establish that the pinch actually ended before a distinct tap.
+      const touchDiagnostic = () => touchPage.evaluate(() => {
+        const trace = window.touchBackdropTrace
+        return { closed: !window.touchBackdropGallery.isOpen(), scale: window.touchBackdropZoom.getScale(),
+          openerFocused: document.activeElement === document.querySelector('#focus-origin'),
+          activeElement: { id: document.activeElement?.id, className: document.activeElement?.className, tag: document.activeElement?.tagName },
+          touchEnded: trace.touchEnded, activePointers: [...trace.active], capturedPointers: [...trace.captured], events: trace.events }
+      })
+      try {
+        await touchPage.waitForFunction(() => window.touchBackdropGallery.isOpen() && window.touchBackdropZoom.getScale() > 1
+          && window.touchBackdropTrace.touchEnded && window.touchBackdropTrace.active.size === 0
+          && window.touchBackdropTrace.captured.size === 0)
+        await touchPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      } catch (error) {
+        throw new Error(`Pinch did not settle: ${JSON.stringify(await touchDiagnostic())}`, { cause: error })
+      }
+      await touch('touchStart', [[cx - 140, 120, 3]])
       await touch('touchEnd', [])
-      await touchPage.waitForFunction(() => !window.touchBackdropGallery.isOpen() && document.activeElement === document.querySelector('#focus-origin'))
+      try {
+        await touchPage.waitForFunction(() => !window.touchBackdropGallery.isOpen() && document.activeElement === document.querySelector('#focus-origin'))
+      } catch (error) {
+        throw new Error(`Distinct post-pinch backdrop tap did not close and restore focus: ${JSON.stringify(await touchDiagnostic())}`, { cause: error })
+      }
       if (touchErrors.length) throw new Error(touchErrors.join('\n'))
       console.log('Native touch swipe, pinch and separate backdrop taps passed (4 cases)')
     } finally {
