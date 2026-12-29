@@ -623,6 +623,66 @@ test('rescheduling after a slide list change preserves navigation failures in th
   } finally { autoplay.destroy() }
 })
 
+for (const trigger of ['slides:change', 'navigation', 'long wait']) {
+  test('autoplay stops and can retry when a replacement timer fails during ' + trigger, async t => {
+    const failure = new Error('timer unavailable')
+    const report = t.mock.method(console, 'error', () => {})
+    const timers = new Set()
+    const handlers = new Map()
+    const events = []
+    let unavailable = false
+    let time = 0
+    let advances = 0
+    let toggle = false
+    const clock = {
+      performance: { now: () => time },
+      setTimeout(callback) {
+        if (unavailable) throw failure
+        timers.add(callback)
+        return callback
+      },
+      clearTimeout(callback) { timers.delete(callback) },
+    }
+    const autoplay = createAutoplay({
+      interval: trigger === 'long wait' ? 2_147_483_747 : 3000,
+    })
+    autoplay.install({
+      options: { loop: true, ownerDocument: { defaultView: clock } },
+      isOpen: () => true,
+      getSlideCount: () => 3,
+      getIndex: () => 0,
+      next: async () => { advances++ },
+      on(name, callback) { handlers.set(name, callback); return () => handlers.delete(name) },
+      emit(event) { events.push(event) },
+      toolbar: { add() {}, remove() {}, setToggleState(_, value) { toggle = value } },
+    })
+    try {
+      autoplay.start()
+      const [stale] = timers
+      unavailable = true
+      if (trigger === 'slides:change') {
+        handlers.get(trigger)()
+      } else {
+        timers.delete(stale)
+        time += trigger === 'long wait' ? 2_147_483_647 : 3000
+        await stale()
+      }
+      assert.equal(autoplay.isActive(), false)
+      assert.equal(toggle, false)
+      assert.equal(timers.size, 0)
+      assert.deepEqual(events, ['autoplay:start', 'autoplay:stop'])
+      assert.deepEqual(report.mock.calls.map(call => call.arguments), [['Expose: autoplay timer failed', failure]])
+      unavailable = false
+      assert.equal(autoplay.start(), true)
+      assert.equal(timers.size, 1)
+      await stale()
+      assert.equal(timers.size, 1)
+      assert.equal(advances, trigger === 'navigation' ? 1 : 0)
+    } finally { autoplay.destroy() }
+    assert.equal(timers.size, 0)
+  })
+}
+
 test('autoplay can retry after host timer registration fails', () => {
   const failure = new Error('timer unavailable')
   const timers = new Set()

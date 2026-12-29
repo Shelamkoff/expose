@@ -80,6 +80,7 @@ export function createAutoplay(options = {}) {
       // A failed start must not claim playback without a timer.
       active = false
       session++
+      syncInactiveUi()
       throw error
     }
     c.toolbar.setToggleState('autoplay', true)
@@ -110,12 +111,28 @@ export function createAutoplay(options = {}) {
     else start()
   }
 
+  function reportTimerFailure(error, scheduledSession) {
+    if (session !== scheduledSession || !active) return
+    stop()
+    console.error('Expose: autoplay timer failed', error)
+  }
+
+  function reschedule(context) {
+    const scheduledSession = session
+    try {
+      schedule(context)
+    } catch (error) {
+      reportTimerFailure(error, scheduledSession)
+    }
+  }
+
   /** @param {import('../types').PluginContext} context */
   function schedule(context) {
     // A slide change replaces the timer without ending pending navigation.
     const scheduledSession = session
     const id = ++scheduleId
     if (timer !== null) timerHost.clearTimeout(timer)
+    timer = null
     if (!active) return
     timerHost = context.getOverlay?.()?.ownerDocument?.defaultView ?? context.options?.ownerDocument?.defaultView ?? globalThis
     // Native timers wrap longer intervals. Account for time spent in
@@ -127,7 +144,12 @@ export function createAutoplay(options = {}) {
       if (deadline !== null) {
         const remaining = deadline - now()
         if (remaining > 0) {
-          timer = timerHost.setTimeout(advance, Math.min(remaining, MAX_DELAY))
+          timer = null
+          try {
+            timer = timerHost.setTimeout(advance, Math.min(remaining, MAX_DELAY))
+          } catch (error) {
+            reportTimerFailure(error, scheduledSession)
+          }
           return
         }
       }
@@ -146,7 +168,7 @@ export function createAutoplay(options = {}) {
         console.error('Expose: autoplay navigation failed', error)
         return
       }
-      if (session === scheduledSession && active && timer === null) schedule(context)
+      if (session === scheduledSession && active && timer === null) reschedule(context)
     }
     timer = timerHost.setTimeout(advance, Math.min(interval, MAX_DELAY))
   }
@@ -184,7 +206,7 @@ export function createAutoplay(options = {}) {
             stop()
             return
           }
-          schedule(context)
+          reschedule(context)
           restartBar()
         }),
 
@@ -194,7 +216,7 @@ export function createAutoplay(options = {}) {
             stop()
             return
           }
-          schedule(context)
+          reschedule(context)
           restartBar()
         }),
 
