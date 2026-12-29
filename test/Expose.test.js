@@ -1864,6 +1864,108 @@ for (const preload of [0, 1]) {
   }))
 }
 
+for (const preload of [0, 1]) for (const appendFrom of ['none', 'cleanup', 'event']) {
+  test(`removing the sole slide closes even when ${appendFrom} appends content (preload ${preload})`, async () => withDOM(async ({ document, button }) => {
+    let gallery, cleanups = 0, renders = 0
+    const appended = { src: () => { renders++; return document.createElement('article') } }
+    const retired = {
+      src: () => ({ element: document.createElement('button'), destroy() {
+        cleanups++
+        if (appendFrom === 'cleanup') gallery.addSlide(appended)
+      } }),
+    }
+    gallery = new Expose([retired], { animation: 'none', preload, loop: false })
+    const events = []
+    gallery.on('slide:change', ({ slide }) => events.push(['slide', slide]))
+    gallery.on('slides:change', ({ slides }) => {
+      events.push(['slides', slides, gallery.getSlides()])
+      if (appendFrom === 'event' && slides.length === 0) gallery.addSlide(appended)
+    })
+    gallery.on('close', () => events.push(['close']))
+    gallery.on('close:complete', () => events.push(['complete']))
+    try {
+      button.focus()
+      await gallery.open()
+      document.querySelector('.expose__slide').querySelector('button').focus()
+      assert.equal(gallery.removeSlide(0), undefined)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(cleanups, 1)
+      assert.equal(gallery.isOpen(), false)
+      assert.equal(document.querySelector('.expose'), null)
+      assert.equal(document.activeElement, button)
+      assert.equal(gallery.getSlide(), null)
+      assert.equal(gallery.getIndex(), -1)
+      assert.deepEqual(gallery.getSlides(), appendFrom === 'none' ? [] : [appended])
+      assert.equal(events.filter(([name]) => name === 'slide').length, 0)
+      assert.deepEqual(events.filter(([name]) => name !== 'slides'), [['close'], ['complete']])
+      for (const [name, published, current] of events) if (name === 'slides') assert.deepEqual(published, current)
+      if (appendFrom === 'none') assert.equal(events.filter(([name]) => name === 'slides').length, 1)
+      else {
+        const beforeOpen = renders
+        await gallery.open()
+        assert.equal(gallery.getSlide(), appended)
+        assert.equal(renders, beforeOpen + 1)
+      }
+    } finally { gallery.destroy() }
+  }))
+}
+
+for (const supersede of ['replace', 'close']) {
+  test(`sole-slide removal honors nested ${supersede} from renderer cleanup`, async () => withDOM(async ({ document, button }) => {
+    let gallery, closing, cleanups = 0, renders = 0, appendedRenders = 0, releases = 0
+    const appended = { src: () => { appendedRenders++; return { element: document.createElement('article'), destroy() { releases++ } } } }
+    const latest = { src: () => { renders++; return document.createElement('article') } }
+    const retired = { src: () => ({ element: document.createElement('button'), destroy() {
+      cleanups++
+      gallery.addSlide(appended)
+      if (supersede === 'replace') gallery.setSlides([latest])
+      else closing = gallery.close()
+    } }) }
+    gallery = new Expose([retired], { animation: 'none', preload: 1, loop: false })
+    const changes = []
+    gallery.on('slide:change', ({ slide }) => changes.push(slide))
+    try {
+      button.focus()
+      await gallery.open()
+      assert.equal(gallery.removeSlide(0), undefined)
+      if (closing) await closing
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(cleanups, 1)
+      if (supersede === 'replace') {
+        assert.equal(gallery.isOpen(), true)
+        assert.deepEqual(gallery.getSlides(), [latest])
+        assert.equal(gallery.getSlide(), latest)
+        assert.deepEqual(changes, [latest])
+        assert.equal(renders, 1)
+      } else {
+        assert.equal(gallery.isOpen(), false)
+        assert.deepEqual(gallery.getSlides(), [appended])
+        assert.equal(gallery.getSlide(), null)
+        assert.equal(document.activeElement, button)
+        assert.deepEqual(changes, [])
+      }
+      assert.equal(releases, appendedRenders)
+    } finally { gallery.destroy() }
+  }))
+}
+
+test('removing the sole slide while closed emits one collection update without opening or closing', async () => withDOM(async ({ document }) => {
+  let renders = 0
+  const gallery = new Expose([{ src: () => { renders++; return document.createElement('article') } }], { animation: 'none' })
+  const events = []
+  gallery.on('slides:change', ({ slides }) => events.push(slides))
+  gallery.on('close', () => events.push('close'))
+  gallery.on('slide:change', () => events.push('slide'))
+  try {
+    assert.equal(gallery.removeSlide(0), undefined)
+    assert.equal(gallery.isOpen(), false)
+    assert.equal(gallery.getIndex(), -1)
+    assert.equal(gallery.getSlide(), null)
+    assert.equal(renders, 0)
+    assert.deepEqual(events, [[]])
+  } finally { gallery.destroy() }
+}))
+
 for (const supersede of ['replace', 'close']) {
   test(`empty replacement honors nested ${supersede} from renderer cleanup`, async () => withDOM(async ({ document, button }) => {
     let gallery, closing, cleanups = 0

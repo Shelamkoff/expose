@@ -866,6 +866,12 @@ export class Expose {
     this.#assertNotClosing()
     if (!Number.isInteger(index)) throw new TypeError('Expose: slide index must be an integer')
     if (index < 0 || index >= this.#slides.length || this.#isAnimating) return
+    // Removing the final descriptor has the same empty-collection close
+    // contract as setSlides([]), including reentrant renderer cleanup.
+    if (this.#slides.length === 1) {
+      this.setSlides([])
+      return
+    }
 
     // Removal is a synchronous mutation transaction. Nested removal or
     // replacement from a renderer callback invalidates this operation.

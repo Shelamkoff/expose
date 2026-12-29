@@ -621,6 +621,96 @@ async function run() {
     } finally { gallery.destroy() }
   }
 
+  for (const preload of [0, 1]) {
+    for (const appendFrom of ['cleanup', 'event', 'none']) {
+      let gallery, cleanups = 0, rendered = 0, released = 0
+      const host = document.querySelector('#focus-origin')
+      const appended = { caption: 'Replenished', src: doc => {
+        rendered++
+        const element = doc.createElement('button')
+        element.textContent = 'New slide'
+        return { element, destroy() { released++ } }
+      } }
+      const retired = { src: doc => ({ element: doc.createElement('button'), destroy() {
+        cleanups++
+        if (appendFrom === 'cleanup') gallery.addSlide(appended)
+      } }) }
+      gallery = new Expose([retired], { animation: 'none', preload, loop: false })
+      const events = []
+      gallery.on('slide:change', ({ slide }) => events.push(['slide', slide]))
+      gallery.on('slides:change', ({ slides }) => {
+        events.push(['slides', slides, gallery.getSlides()])
+        if (appendFrom === 'event' && !slides.length) gallery.addSlide(appended)
+      })
+      gallery.on('close', () => events.push(['close']))
+      gallery.on('close:complete', () => events.push(['complete']))
+      try {
+        host.focus()
+        await gallery.open()
+        document.querySelector('.expose__slide button').focus()
+        assert(gallery.removeSlide(0) === undefined, 'last removal changed its return contract')
+        await new Promise(resolve => setTimeout(resolve, 0))
+        assert(cleanups === 1, 'last removal did not release the outgoing renderer exactly once')
+        assert(!gallery.isOpen() && !document.querySelector('.expose'), `last removal was bypassed by ${appendFrom} append`)
+        assert(document.activeElement === host, 'last removal did not restore host focus')
+        assert(gallery.getIndex() === -1 && gallery.getSlide() === null, 'last removal retained old selection')
+        assert(!events.some(([name]) => name === 'slide'), 'last removal published an unintended selected slide')
+        assert(events.filter(([name]) => name === 'close').length === 1 && events.filter(([name]) => name === 'complete').length === 1,
+          'last removal must close once')
+        for (const [name, published, current] of events) if (name === 'slides') {
+          assert(published.length === current.length && published.every((slide, i) => slide === current[i]), 'stale collection event')
+        }
+        if (appendFrom === 'none') assert(gallery.getSlides().length === 0, 'last removal retained its descriptor')
+        else {
+          assert(gallery.getSlides().length === 1 && gallery.getSlides()[0] === appended, 'last removal discarded new content')
+          assert(rendered === released, 'last removal retained an appended render before next open')
+          await gallery.open()
+          assert(gallery.getSlide() === appended && document.querySelector('.expose__slide button')?.textContent === 'New slide',
+            'next open failed to select the appended slide')
+        }
+      } finally { gallery.destroy() }
+    }
+  }
+
+  for (const supersede of ['replace', 'close']) {
+    let gallery, closing, cleanups = 0, renders = 0, releases = 0
+    const host = document.querySelector('#focus-origin')
+    const appended = { src: doc => {
+      renders++
+      const button = doc.createElement('button')
+      button.textContent = 'Appended'
+      return { element: button, destroy() { releases++ } }
+    } }
+    const latest = { src: pixel, alt: 'Latest replacement' }
+    const retired = { src: doc => ({ element: doc.createElement('button'), destroy() {
+      cleanups++
+      gallery.addSlide(appended)
+      if (supersede === 'replace') gallery.setSlides([latest])
+      else closing = gallery.close()
+    } }) }
+    gallery = new Expose([retired], { animation: 'none', preload: 1, loop: false })
+    const changes = []
+    gallery.on('slide:change', ({ slide }) => changes.push(slide))
+    try {
+      host.focus()
+      await gallery.open()
+      gallery.removeSlide(0)
+      if (closing) await closing
+      await new Promise(resolve => setTimeout(resolve, 0))
+      assert(cleanups === 1 && renders === releases, 'nested last removal leaked a renderer')
+      if (supersede === 'replace') {
+        assert(gallery.isOpen() && gallery.getSlide() === latest && changes.length === 1 && changes[0] === latest,
+          'last removal overrode newer replacement')
+      } else {
+        assert(!gallery.isOpen() && gallery.getSlide() === null && gallery.getSlides().length === 1 && gallery.getSlides()[0] === appended,
+          'nested close retained the removed descriptor')
+        assert(document.activeElement === host && changes.length === 0, 'nested close lost focus or published a retired slide')
+        await gallery.open()
+        assert(gallery.getSlide() === appended, 'nested close could not reopen appended content')
+      }
+    } finally { gallery.destroy() }
+  }
+
   for (const supersede of ['replace', 'close']) {
     let gallery, closing, cleanups = 0
     const host = document.querySelector('#focus-origin')
@@ -951,7 +1041,7 @@ async function run() {
   assert(activeDocumentListeners() === baselineListeners, 'Expose leaked document listeners')
   assert(!document.querySelector('.expose'), 'Expose leaked an overlay')
   assert(!document.documentElement.classList.contains('expose-noscroll'), 'Expose leaked the body scroll lock')
-  return { flows: 19, emptyReplacementCases: 4, animations, listeners: activeDocumentListeners() }
+  return { flows: 19, emptyReplacementCases: 4, lastRemovalCases: 8, animations, listeners: activeDocumentListeners() }
 }
 
 try {
