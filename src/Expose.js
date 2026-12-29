@@ -779,6 +779,7 @@ export class Expose {
     if (!Array.isArray(slides)) throw new TypeError('Expose: slides must be an array')
     const nextSlides = [...slides]
     for (const slide of nextSlides) validateSlide(slide)
+    const closeOnEmpty = nextSlides.length === 0
     this.#slides = nextSlides
     // Closed galleries retain the selection, but it must remain valid after
     // replacing the collection with a shorter (or empty) one.
@@ -812,12 +813,12 @@ export class Expose {
         this.#clearSlideElements()
         if (!isCurrent()) return
         this.#slideContainer.style.removeProperty('perspective')
-        if (this.#slides.length === 0) {
+        if (closeOnEmpty) {
           this.#currentIndex = -1
-          this.#events.emit('slides:change', { slides: [] })
-          // An empty replacement is an explicit close request. A listener
-          // may append another slide synchronously, but that must not leave an
-          // open overlay with currentIndex = -1 and no visible slide.
+          this.#events.emit('slides:change', { slides: this.getSlides() })
+          // An empty replacement is an explicit close request. Renderer
+          // cleanup or a listener may append a slide for the next open, but
+          // only a newer replacement or lifecycle operation supersedes it.
           if (isCurrent()) void this.close()
           return
         }

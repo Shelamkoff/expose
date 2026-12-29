@@ -1826,3 +1826,81 @@ for (const supersede of ['replace', 'close']) {
     } finally { gallery.destroy() }
   }))
 }
+
+for (const preload of [0, 1]) {
+  test(`empty replacement closes when renderer cleanup appends a slide (preload ${preload})`, async () => withDOM(async ({ document, button }) => {
+    let gallery, cleanups = 0
+    const appended = { src: '/replenished.jpg' }
+    const retired = {
+      src: () => ({
+        element: document.createElement('article'),
+        destroy() {
+          cleanups++
+          gallery.addSlide(appended)
+        },
+      }),
+    }
+    gallery = new Expose([retired, { src: '/old-next.jpg' }], { animation: 'none', preload, loop: false })
+    const changes = [], collectionChanges = []
+    gallery.on('slide:change', ({ slide }) => changes.push(slide))
+    gallery.on('slides:change', ({ slides }) => collectionChanges.push([slides, gallery.getSlides()]))
+    try {
+      button.focus()
+      await gallery.open()
+      gallery.setSlides([])
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(cleanups, 1)
+      assert.equal(gallery.isOpen(), false)
+      assert.equal(document.querySelector('.expose'), null)
+      assert.equal(document.activeElement, button)
+      assert.deepEqual(gallery.getSlides(), [appended])
+      assert.equal(gallery.getSlide(), null)
+      assert.deepEqual(changes, [])
+      assert.ok(collectionChanges.length >= 1)
+      for (const [published, current] of collectionChanges) assert.deepEqual(published, current)
+      await gallery.open()
+      assert.equal(gallery.getSlide(), appended)
+    } finally { gallery.destroy() }
+  }))
+}
+
+for (const supersede of ['replace', 'close']) {
+  test(`empty replacement honors nested ${supersede} from renderer cleanup`, async () => withDOM(async ({ document, button }) => {
+    let gallery, closing, cleanups = 0
+    const latest = { src: '/latest.jpg' }
+    const retired = {
+      src: () => ({
+        element: document.createElement('article'),
+        destroy() {
+          cleanups++
+          gallery.addSlide({ src: '/appended.jpg' })
+          if (supersede === 'replace') gallery.setSlides([latest])
+          else closing = gallery.close()
+        },
+      }),
+    }
+    gallery = new Expose([retired], { animation: 'none', preload: 1, loop: false })
+    const changes = []
+    gallery.on('slide:change', ({ slide }) => changes.push(slide))
+    try {
+      button.focus()
+      await gallery.open()
+      gallery.setSlides([])
+      if (closing) await closing
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(cleanups, 1)
+      if (supersede === 'replace') {
+        assert.equal(gallery.isOpen(), true)
+        assert.equal(gallery.getSlide(), latest)
+        assert.deepEqual(changes, [latest])
+        assert.deepEqual(document.querySelectorAll('.expose__slide').filter(el => el.style.display !== 'none')
+          .map(el => el.querySelector('img')?.src), [latest.src])
+      } else {
+        assert.equal(gallery.isOpen(), false)
+        assert.equal(document.querySelector('.expose'), null)
+        assert.equal(document.activeElement, button)
+        assert.deepEqual(changes, [])
+      }
+    } finally { gallery.destroy() }
+  }))
+}

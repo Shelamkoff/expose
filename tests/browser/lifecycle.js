@@ -591,6 +591,70 @@ async function run() {
   assert(!dynamic.isOpen(), 'empty slide replacement did not close the gallery')
   dynamic.destroy()
 
+  for (const preload of [0, 1]) {
+    let gallery, cleanups = 0
+    const host = document.querySelector('#focus-origin')
+    const appended = { src: pixel, alt: 'Replenished' }
+    const retired = {
+      src: doc => ({
+        element: doc.createElement('button'),
+        destroy() {
+          cleanups++
+          gallery.addSlide(appended)
+        },
+      }),
+    }
+    gallery = new Expose([retired, slides[1]], { animation: 'none', preload, loop: false })
+    try {
+      host.focus()
+      await gallery.open()
+      document.querySelector('.expose__slide button').focus()
+      gallery.setSlides([])
+      await new Promise(resolve => setTimeout(resolve, 0))
+      assert(cleanups === 1, 'empty replacement did not release its retired renderer exactly once')
+      assert(!gallery.isOpen() && !document.querySelector('.expose'), 'cleanup append bypassed empty replacement close')
+      assert(document.activeElement === host, 'empty replacement lost host focus')
+      assert(gallery.getSlides().length === 1 && gallery.getSlides()[0] === appended, 'empty replacement discarded appended slide')
+      await gallery.open()
+      assert(gallery.getSlide() === appended && document.querySelector('.expose__slide img[alt="Replenished"]'),
+        'next open could not select the appended slide')
+    } finally { gallery.destroy() }
+  }
+
+  for (const supersede of ['replace', 'close']) {
+    let gallery, closing, cleanups = 0
+    const host = document.querySelector('#focus-origin')
+    const latest = { src: pixel, alt: 'Latest' }
+    const retired = {
+      src: doc => ({
+        element: doc.createElement('button'),
+        destroy() {
+          cleanups++
+          gallery.addSlide(slides[1])
+          if (supersede === 'replace') gallery.setSlides([latest])
+          else closing = gallery.close()
+        },
+      }),
+    }
+    gallery = new Expose([retired], { animation: 'none', preload: 1, loop: false })
+    try {
+      host.focus()
+      await gallery.open()
+      gallery.setSlides([])
+      if (closing) await closing
+      await new Promise(resolve => setTimeout(resolve, 0))
+      assert(cleanups === 1, 'nested operation duplicated renderer cleanup')
+      if (supersede === 'replace') {
+        assert(gallery.isOpen() && gallery.getSlide() === latest, 'empty replacement closed its newer replacement')
+        const visible = [...document.querySelectorAll('.expose__slide')].filter(el => el.getClientRects().length > 0)
+        assert(visible.length === 1 && visible[0].querySelector('img')?.alt === 'Latest', 'nested replacement published wrong content')
+      } else {
+        assert(!gallery.isOpen() && !document.querySelector('.expose'), 'nested close retained an overlay')
+        assert(document.activeElement === host, 'nested close lost host focus')
+      }
+    } finally { gallery.destroy() }
+  }
+
   const noArrowNavigation = new Expose(slides, { animation: 'none', navigation: false })
   await noArrowNavigation.open()
   assert(!document.querySelector('.expose__nav'), 'navigation:false rendered arrow controls')
@@ -887,7 +951,7 @@ async function run() {
   assert(activeDocumentListeners() === baselineListeners, 'Expose leaked document listeners')
   assert(!document.querySelector('.expose'), 'Expose leaked an overlay')
   assert(!document.documentElement.classList.contains('expose-noscroll'), 'Expose leaked the body scroll lock')
-  return { flows: 19, animations, listeners: activeDocumentListeners() }
+  return { flows: 19, emptyReplacementCases: 4, animations, listeners: activeDocumentListeners() }
 }
 
 try {
