@@ -1576,3 +1576,34 @@ test('finite navigation keeps keyboard focus inside the modal when an arrow disa
     assert.equal(document.activeElement, button, 'do not steal a newer host focus')
   } finally { gallery.destroy() }
 }))
+
+test('gallery restores focus when a contextual toolbar action becomes unavailable', async () => withDOM(async ({ document, button: host }) => {
+  const items = slides(2)
+  let actions
+  const gallery = new Expose(items, {
+    animation: 'none',
+    plugins: [{ name: 'focus-actions', install(context) { actions = context.toolbar } }],
+    toolbar: [{ name: 'contextual', title: 'Contextual action', icon: 'X', onClick() {}, visible: slide => slide === items[0] }],
+  })
+  try {
+    await gallery.open(0)
+    const overlay = document.querySelector('.expose')
+    const button = overlay.querySelectorAll('button').find(el => el.dataset.name === 'contextual')
+    button.focus()
+    await gallery.goTo(1)
+    assert.equal(button.style.display, 'none')
+    assert.ok(document.activeElement === overlay)
+
+    actions.add({ name: 'temporary', title: 'Temporary action', icon: 'X', onClick() {} })
+    const temporary = overlay.querySelectorAll('button').find(el => el.dataset.name === 'temporary')
+    temporary.focus()
+    actions.remove('temporary')
+    assert.equal(temporary.isConnected, false)
+    assert.ok(document.activeElement === overlay)
+
+    await gallery.goTo(0)
+    host.focus()
+    await gallery.goTo(1)
+    assert.equal(document.activeElement, host)
+  } finally { gallery.destroy() }
+}))

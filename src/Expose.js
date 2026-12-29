@@ -420,7 +420,11 @@ export class Expose {
     const removeButton = name => {
       if (!toolbarButtons.delete(name)) return
       this.#toolbarButtons.delete(name)
-      this.#toolbar?.removeButton(name)
+      const toolbar = this.#toolbar
+      const focused = toolbar ? this.#document.activeElement : null
+      const retiringFocus = focused?.dataset?.name === name && toolbar?.element.contains(focused)
+      toolbar?.removeButton(name)
+      if (retiringFocus && !toolbar.element.contains(focused)) this.#repairControlFocus(focused)
     }
     const trackSubscription = (unsubscribe) => {
       let active = true
@@ -1073,7 +1077,7 @@ export class Expose {
       this.#navNext?.remove()
       this.#navPrev = null
       this.#navNext = null
-      if (arrowFocused) this.#repairNavigationFocus(focused)
+      if (arrowFocused) this.#repairControlFocus(focused)
       return
     }
     if (!this.#navPrev) {
@@ -1424,9 +1428,16 @@ export class Expose {
     if (!this.#toolbar) return
     const slide = this.#slides[this.#currentIndex]
     if (!slide) return
-    this.#toolbar.updateCounter(this.#currentIndex, this.#slides.length)
-    this.#toolbar.updateVisibility(slide)
-    if (!this.#overlay || this.#closing || this.#destroyed) return
+    const toolbar = this.#toolbar
+    const focused = this.#document.activeElement
+    const toolbarFocused = focused && toolbar.element.contains(focused)
+    toolbar.updateCounter(this.#currentIndex, this.#slides.length)
+    toolbar.updateVisibility(slide)
+    if (!this.#overlay || this.#closing || this.#destroyed || this.#toolbar !== toolbar) return
+    if (toolbarFocused && (!toolbar.element.contains(focused) || focused.style?.display === 'none')) {
+      this.#repairControlFocus(focused)
+    }
+    if (!this.#overlay || this.#closing || this.#destroyed || this.#toolbar !== toolbar) return
 
     // Navigation arrows visibility (only relevant when loop is off)
     if (!this.#options.loop) {
@@ -1436,18 +1447,18 @@ export class Expose {
       if (this.#navPrev) this.#navPrev.style.display = showPrevious ? '' : 'none'
       if (this.#navNext) this.#navNext.style.display = showNext ? '' : 'none'
       if (focused && focused === this.#navPrev && !showPrevious) {
-        this.#repairNavigationFocus(focused, showNext ? this.#navNext : null)
+        this.#repairControlFocus(focused, showNext ? this.#navNext : null)
       } else if (focused && focused === this.#navNext && !showNext) {
-        this.#repairNavigationFocus(focused, showPrevious ? this.#navPrev : null)
+        this.#repairControlFocus(focused, showPrevious ? this.#navPrev : null)
       }
     }
   }
 
-  #repairNavigationFocus(focused, replacement = null) {
+  #repairControlFocus(focused, replacement = null) {
     const document = this.#document
-    // CSS hiding or DOM removal can blur a focused arrow to the body.
+    // CSS hiding or DOM removal can blur a focused control to the body.
     // Avoid stealing focus from a newer modal or host focus handler.
-    if (!focused || !this.#overlay || this.#closing || lastItem(modalState(document).instances) !== this) return
+    if (!focused || !this.#overlay || this.#closing || this.#destroyed || lastItem(modalState(document).instances) !== this) return
     const active = document.activeElement
     if (active && active !== focused && active !== document.body) return
     ;(replacement?.isConnected ? replacement : this.#overlay).focus({ preventScroll: true })

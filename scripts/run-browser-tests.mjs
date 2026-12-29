@@ -187,6 +187,47 @@ try {
   } finally { await page.evaluate(() => window.navFocusGallery.destroy()) }
   console.log('Finite navigation retains keyboard focus at both edges and after removing arrows')
 
+  await page.evaluate(async () => {
+    const { Expose } = await import('/src/index.js')
+    const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR42mNk+M/wHwAF/gL+Av7lWQAAAABJRU5ErkJggg=='
+    const items = [{ src: pixel }, { src: pixel }]
+    const trigger = document.createElement('button')
+    trigger.id = 'action-focus-origin'
+    document.body.append(trigger)
+    trigger.focus()
+    window.actionFocusGallery = new Expose(items, {
+      animation: 'none', navigation: false,
+      toolbar: [{ name: 'contextual', title: 'Contextual action', icon: 'X', onClick() {}, visible: slide => slide === items[0] }],
+      plugins: [{ name: 'actions', install(context) { window.actionFocusToolbar = context.toolbar } }],
+    })
+    await window.actionFocusGallery.open()
+  })
+  try {
+    await page.getByRole('button', { name: 'Contextual action', exact: true }).focus()
+    await page.keyboard.press('ArrowRight')
+    await page.waitForFunction(() => window.actionFocusGallery.getIndex() === 1
+      && document.querySelector('.expose') === document.activeElement)
+    await page.evaluate(() => window.actionFocusToolbar.add({
+      name: 'temporary', title: 'Temporary action', icon: 'X', onClick() {},
+    }))
+    await page.getByRole('button', { name: 'Temporary action', exact: true }).focus()
+    await page.evaluate(() => window.actionFocusToolbar.remove('temporary'))
+    if (!await page.locator('.expose').evaluate(el => el.matches(':focus'))) {
+      throw new Error('Removing the focused toolbar action lost modal focus')
+    }
+    await page.keyboard.press('Tab')
+    if (!await page.getByRole('button', { name: 'Close', exact: true }).evaluate(el => el.matches(':focus'))) {
+      throw new Error('Removing a toolbar action broke the Tab sequence')
+    }
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => !window.actionFocusGallery.isOpen())
+    if (!await page.locator('#action-focus-origin').evaluate(el => el.matches(':focus'))) {
+      throw new Error('Closing the gallery did not restore host focus after toolbar updates')
+    }
+  } finally { await page.evaluate(() => window.actionFocusGallery.destroy()) }
+  console.log('Contextual toolbar visibility and removal retain keyboard focus')
+
+
 
   const strict = await newFixturePage(browser)
   const strictErrors = []
