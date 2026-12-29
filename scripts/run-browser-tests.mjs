@@ -284,6 +284,130 @@ try {
   }
   console.log('Initial and reopened selected thumbnails scroll into view in both directions')
 
+  const responsiveThumbViewport = page.viewportSize()
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  try {
+    for (const dir of ['ltr', 'rtl']) {
+      await page.setViewportSize({ width: 1000, height: 600 })
+      await page.evaluate(async dir => {
+        const { Expose, createThumbnails } = await import('/src/index.js')
+        const previousDir = document.documentElement.getAttribute('dir')
+        document.documentElement.dir = dir
+        const slides = Array.from({ length: 30 }, (_, index) => ({ src: doc => {
+          const element = doc.createElement('span')
+          element.textContent = `Slide ${index + 1}`
+          return element
+        } }))
+        const ResizeObserver = window.ResizeObserver
+        let watched = 0, disconnected = 0
+        window.ResizeObserver = class extends ResizeObserver {
+          observe(element, options) {
+            if (element.matches('.expose__thumbnails')) { this.thumbnailStrip = true; watched++ }
+            return super.observe(element, options)
+          }
+          disconnect() {
+            if (this.thumbnailStrip) { this.thumbnailStrip = false; disconnected++ }
+            return super.disconnect()
+          }
+        }
+        const gallery = new Expose(slides, { animation: 'none', loop: false, plugins: [createThumbnails()] })
+        window.responsiveThumb = { gallery, previousDir, ResizeObserver,
+          counts: () => ({ watched, disconnected }) }
+        await gallery.open(8)
+      }, dir)
+      const read = () => page.evaluate(() => {
+        const strip = document.querySelector('.expose__thumbnails')
+        const outer = strip.getBoundingClientRect()
+        const active = strip.querySelector('[aria-current=true]')
+        const focus = document.activeElement
+        const visible = element => {
+          const box = element.getBoundingClientRect()
+          return box.left >= outer.left - 1 && box.right <= outer.right + 1
+        }
+        return { width: outer.width, scroll: strip.scrollLeft, activeVisible: visible(active),
+          focused: focus.matches('.expose__thumb') ? focus.getAttribute('aria-label') : null,
+          focusVisible: focus.matches('.expose__thumb') && visible(focus) }
+      })
+      try {
+        await page.waitForFunction(() => {
+          const s = document.querySelector('.expose__thumbnails'), a = s.querySelector('[aria-current=true]')
+          const r = s.getBoundingClientRect(), b = a.getBoundingClientRect()
+          return b.left >= r.left && b.right <= r.right
+        })
+        await page.setViewportSize({ width: 340, height: 600 })
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        const narrowed = await read()
+        if (!narrowed.activeVisible || narrowed.width !== 340) {
+          throw new Error(`${dir}: responsive strip clipped its previously visible active thumb: ${JSON.stringify(narrowed)}`)
+        }
+        // A deliberately scrolled-away active item must not pull the strip back
+        // merely because the viewport changes. Actual navigation still reveals it.
+        await page.setViewportSize({ width: 1000, height: 600 })
+        await page.evaluate(async () => {
+          await responsiveThumb.gallery.goTo(22)
+          document.querySelector('.expose__thumbnails').scrollLeft = 0
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        })
+        const manuallyScrolled = await read()
+        if (manuallyScrolled.activeVisible || manuallyScrolled.scroll !== 0) {
+          throw new Error(`${dir}: manual scroll fixture did not move away from the active item`)
+        }
+        await page.setViewportSize({ width: 340, height: 600 })
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        const manualResize = await read()
+        if (manualResize.scroll !== 0 || manualResize.activeVisible) {
+          throw new Error(`${dir}: resize overrode deliberate manual scrolling: ${JSON.stringify(manualResize)}`)
+        }
+        await page.evaluate(() => responsiveThumb.gallery.goTo(23))
+        if (!(await read()).activeVisible) throw new Error(`${dir}: navigation did not restore active visibility`)
+        // Focus a different thumbnail by actual keyboard navigation. Resize
+        // must not prioritize the selected item over the focused control.
+        await page.setViewportSize({ width: 1000, height: 600 })
+        await page.evaluate(() => document.querySelectorAll('.expose__thumb')[19].focus())
+        await page.keyboard.press('Tab')
+        const focused = await read()
+        if (focused.focused !== 'Go to slide 21' || !focused.focusVisible) {
+          throw new Error(`${dir}: keyboard focus fixture failed: ${JSON.stringify(focused)}`)
+        }
+        // Changing the thumb strip itself also exercises real ResizeObserver,
+        // independently of the global window resize event.
+        await page.evaluate(() => {
+          const strip = document.querySelector('.expose__thumbnails')
+          strip.style.width = '340px'
+          strip.style.boxSizing = 'border-box'
+          strip.style.right = 'auto'
+        })
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        const resizedFocus = await read()
+        if (resizedFocus.focused !== focused.focused || !resizedFocus.focusVisible) {
+          throw new Error(`${dir}: strip resize clipped or stole keyboard focus: ${JSON.stringify(resizedFocus)}`)
+        }
+        const counts = await page.evaluate(async () => {
+          await responsiveThumb.gallery.close()
+          await responsiveThumb.gallery.open(8)
+          responsiveThumb.gallery.destroy()
+          return responsiveThumb.counts()
+        })
+        if (counts.watched !== 2 || counts.disconnected !== 2) {
+          throw new Error(`${dir}: thumbnail resize observer lifecycle: ${JSON.stringify(counts)}`)
+        }
+      } finally {
+        await page.evaluate(() => {
+          const { gallery, previousDir, ResizeObserver } = responsiveThumb
+          gallery.destroy()
+          window.ResizeObserver = ResizeObserver
+          if (previousDir === null) document.documentElement.removeAttribute('dir')
+          else document.documentElement.setAttribute('dir', previousDir)
+          delete window.responsiveThumb
+        })
+      }
+    }
+  } finally {
+    if (responsiveThumbViewport) await page.setViewportSize(responsiveThumbViewport)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+  }
+  console.log('Responsive thumbnail resize preserves active/focused visibility and deliberate manual scrolling')
+
   await page.evaluate(async () => {
     const { Expose } = await import('/src/index.js')
     const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR42mNk+M/wHwAF/gL+Av7lWQAAAABJRU5ErkJggg=='

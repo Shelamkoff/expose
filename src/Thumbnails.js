@@ -34,6 +34,19 @@ export class Thumbnails {
 
   /** @type {AbortController | null} */
   #listenerController = null
+  /** @type {ResizeObserver | null} */
+  #resizeObserver = null
+  #viewportWidth = 0
+  #activeVisible = false
+
+  #onScroll = () => {
+    // Resize-induced scrolling must not overwrite the old visibility before
+    // the ResizeObserver has handled the new strip width.
+    if (this.#el.getBoundingClientRect().width === this.#viewportWidth) {
+      this.#activeVisible = this.#isVisible(this.#thumbs[this.#activeIndex])
+    }
+  }
+
 
   /**
    * @param {{ goTo(index: number): void }} callbacks
@@ -112,11 +125,25 @@ export class Thumbnails {
     if (index >= 0 && index < this.#thumbs.length) {
       this.#thumbs[index].classList.add('expose__thumb--active')
       this.#thumbs[index].setAttribute('aria-current', 'true')
-      this.#scrollToActive()
+      const thumb = this.#thumbs[index]
+      this.#scrollToThumb(thumb)
+      if (this.#thumbs[index] !== thumb || this.#activeIndex !== index) return
+      this.#observeResize()
+      this.#viewportWidth = this.#el.getBoundingClientRect().width
+      // A selected item has been explicitly asked to come into view. Scroll
+      // events subsequently track whether the user has moved away from it.
+      this.#activeVisible = true
+    } else {
+      this.#activeVisible = false
     }
   }
 
   destroy() {
+    this.#resizeObserver?.disconnect()
+    this.#resizeObserver = null
+    this.#el.removeEventListener('scroll', this.#onScroll)
+    this.#viewportWidth = 0
+    this.#activeVisible = false
     this.#listenerController?.abort()
     this.#listenerController = null
     this.#track.replaceChildren()
@@ -160,10 +187,48 @@ export class Thumbnails {
     return el
   }
 
-  #scrollToActive() {
-    const thumb = this.#thumbs[this.#activeIndex]
-    if (!thumb) return
+  #observeResize() {
+    if (this.#resizeObserver || !this.#el.isConnected) return
+    const Observer = this.#el.ownerDocument.defaultView?.ResizeObserver
+    if (typeof Observer !== 'function') return
+    const observer = new Observer(() => {
+      if (this.#resizeObserver !== observer || !this.#el.isConnected) return
+      const width = this.#el.getBoundingClientRect().width
+      if (width === this.#viewportWidth) return
+      this.#viewportWidth = width
+      const active = this.#thumbs[this.#activeIndex]
+      const focus = this.#el.ownerDocument.activeElement
+      const focused = this.#thumbs.find(thumb => thumb === focus)
+      const target = focused ?? (this.#activeVisible ? active : null)
+      if (target && !this.#isVisible(target)) this.#scrollToThumb(target)
+      if (this.#resizeObserver !== observer) return
+      this.#activeVisible = target === active || this.#isVisible(active)
+    })
+    this.#resizeObserver = observer
+    this.#el.addEventListener('scroll', this.#onScroll, { passive: true })
+    try {
+      observer.observe(this.#el)
+    } catch (error) {
+      observer.disconnect()
+      this.#resizeObserver = null
+      this.#el.removeEventListener('scroll', this.#onScroll)
+      throw error
+    }
+  }
 
+  /** @param {HTMLElement | undefined | null} thumb */
+  #isVisible(thumb) {
+    if (!thumb) return false
+    const outer = this.#el.getBoundingClientRect(), inner = thumb.getBoundingClientRect()
+    if (inner.width > outer.width) {
+      const center = inner.left + inner.width / 2
+      return center >= outer.left && center <= outer.right
+    }
+    return inner.left >= outer.left - 1 && inner.right <= outer.right + 1
+  }
+
+  /** @param {HTMLElement} thumb */
+  #scrollToThumb(thumb) {
     const trackRect = this.#el.getBoundingClientRect()
     const thumbRect = thumb.getBoundingClientRect()
 
