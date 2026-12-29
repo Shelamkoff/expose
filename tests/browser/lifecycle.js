@@ -314,6 +314,61 @@ async function exerciseToolbarRegistrations(slides) {
     document.querySelector('[data-name="toggle"]').click()
     document.querySelector('[data-name="toggle"]').click()
     assert(calls.join() === 'new', 'a button removed by onStateChange still handled the click')
+    for (const stage of ['callback', 'factory']) {
+      for (const latest of [false, true]) {
+        const name = `reentrant-${stage}-${latest}`
+        let nested = false
+        const notifications = []
+        const icon = label => doc => {
+          const element = doc.createElement('span')
+          element.textContent = label
+          return element
+        }
+        toolbar.add({
+          name, toggle: true, icon: icon('initial'), onClick() {},
+          onStateChange(active) {
+            notifications.push(active)
+            if (nested) return icon('latest')
+            nested = true
+            if (stage === 'callback') {
+              toolbar.setToggleState(name, latest)
+              return icon('obsolete')
+            }
+            return doc => {
+              toolbar.setToggleState(name, latest)
+              return icon('obsolete')(doc)
+            }
+          },
+        })
+        toolbar.setToggleState(name, true)
+        const current = button(name)
+        assert(current.getAttribute('aria-pressed') === String(latest)
+          && current.classList.contains('expose__toolbar-btn--active') === latest
+          && current.textContent === 'latest' && notifications.join() === [true, latest].join(),
+        `A stale ${stage} icon overwrote the latest toggle appearance (${latest})`)
+        toolbar.setToggleState(name, latest)
+        assert(notifications.join() === [true, latest, latest].join() && current.textContent === 'latest',
+          'A repeated explicit toggle state stopped updating its icon')
+        toolbar.remove(name)
+      }
+    }
+    toolbar.add({
+      name: 'replace-toggle', toggle: true, icon: 'initial', onClick() {},
+      onStateChange() {
+        return doc => {
+          toolbar.remove('replace-toggle')
+          toolbar.add({ name: 'replace-toggle', icon: 'replacement', onClick() {} })
+          const stale = doc.createElement('span')
+          stale.textContent = 'obsolete'
+          return stale
+        }
+      },
+    })
+    const retiredToggle = button('replace-toggle')
+    toolbar.setToggleState('replace-toggle', true)
+    assert(!retiredToggle.isConnected && retiredToggle.textContent === 'initial'
+      && button('replace-toggle').textContent === 'replacement',
+    'A retired icon factory still changed its former button or its replacement')
     toolbar.add({
       name: 'cancel',
       icon(doc) {

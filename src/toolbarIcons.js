@@ -30,11 +30,15 @@ export function isToolbarIcon(icon) {
   return typeof icon === 'string' || typeof icon === 'function'
 }
 
-/** @param {HTMLElement} button @param {import('./types.js').ToolbarIcon} icon */
-export function setToolbarIcon(button, icon) {
+/**
+ * @param {HTMLElement} button
+ * @param {import('./types.js').ToolbarIcon} icon
+ * @param {() => boolean} [isCurrent]
+ */
+export function setToolbarIcon(button, icon, isCurrent = () => true) {
   if (typeof icon === 'string') {
     // Explicit, trusted developer markup; the host owns its CSP policy.
-    button.innerHTML = icon
+    if (isCurrent()) button.innerHTML = icon
     return
   }
   if (typeof icon !== 'function') throw new TypeError('Toolbar icon must be HTML or an element factory')
@@ -43,5 +47,5 @@ export function setToolbarIcon(button, icon) {
   if (!element || element.nodeType !== 1 || element.ownerDocument !== document || element.parentNode || element.isConnected) {
     throw new TypeError('Toolbar icon factory must return a detached element in the owning document')
   }
-  button.replaceChildren(element)
+  if (isCurrent()) button.replaceChildren(element)
 }

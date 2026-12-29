@@ -35,6 +35,9 @@ export class Toolbar {
   /** @type {Map<string, boolean>} */
   #toggleStates = new Map()
 
+  /** @type {WeakMap<HTMLButtonElement, object>} */
+  #toggleIconUpdates = new WeakMap()
+
   /** @type {Map<string, (slide: import('./types').SlideData) => boolean>} */
   #visibilityRules = new Map()
 
@@ -292,13 +295,21 @@ export class Toolbar {
     this.#toggleStates.set(name, active)
     const btn = this.#buttons.get(name)
     const config = this.#buttonConfigs.get(name)
+    const update = {}
     if (btn) {
+      this.#toggleIconUpdates.set(btn, update)
       btn.classList.toggle('expose__toolbar-btn--active', active)
       if (config?.toggle) btn.setAttribute('aria-pressed', String(active))
     }
     if (config?.onStateChange) {
       const newIcon = config.onStateChange(active)
-      if (newIcon && btn && this.#buttons.get(name) === btn) setToolbarIcon(btn, newIcon)
+      // A newer state notification (even for the same boolean value) owns
+      // the icon. The callback and returned element factory can both reenter.
+      if (newIcon && btn) {
+        const isCurrent = () => this.#buttons.get(name) === btn
+          && this.#toggleIconUpdates.get(btn) === update
+        if (isCurrent()) setToolbarIcon(btn, newIcon, isCurrent)
+      }
     }
   }
 

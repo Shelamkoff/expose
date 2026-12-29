@@ -145,3 +145,78 @@ test('toolbar built-ins and element factories work without string HTML sinks', (
     assert.equal(toolbar.element.children.length, 0)
   } finally { toolbar.destroy(); globalThis.document = previousDocument }
 })
+
+
+for (const stage of ['callback', 'factory']) {
+  for (const latest of [false, true]) {
+    test(`a newer toggle icon owns the same button during ${stage}, active=${latest}`, () => {
+      const previousDocument = globalThis.document
+      globalThis.document = { createElement: tag => new FakeElement(tag) }
+      const toolbar = new Toolbar({ toolbar: [] }, { close() {} })
+      try {
+        let nested = false
+        const notifications = []
+        const icon = label => doc => {
+          const element = doc.createElement('span')
+          element.textContent = label
+          return element
+        }
+        const correct = () => toolbar.setToggleState('toggle', latest)
+        toolbar.addButton({
+          name: 'toggle', toggle: true, icon: icon('initial'), onClick() {},
+          onStateChange(active) {
+            notifications.push(active)
+            if (nested) return icon('latest')
+            nested = true
+            if (stage === 'callback') {
+              correct()
+              return icon('obsolete')
+            }
+            return doc => {
+              correct()
+              return icon('obsolete')(doc)
+            }
+          },
+        })
+        const button = toolbar.element.children[0]
+        toolbar.setToggleState('toggle', true)
+        assert.equal(button.attributes.get('aria-pressed'), String(latest))
+        assert.equal(button.children[0].textContent, 'latest')
+        assert.deepEqual(notifications, [true, latest])
+        // A later explicit same-state update still invokes the callback.
+        toolbar.setToggleState('toggle', latest)
+        assert.deepEqual(notifications, [true, latest, latest])
+        assert.equal(button.children[0].textContent, 'latest')
+      } finally { toolbar.destroy(); globalThis.document = previousDocument }
+    })
+  }
+}
+
+for (const stage of ['callback', 'factory']) {
+  test(`a throwing older toggle ${stage} preserves the newer appearance and original error`, () => {
+    const previousDocument = globalThis.document
+    globalThis.document = { createElement: tag => new FakeElement(tag) }
+    const toolbar = new Toolbar({ toolbar: [] }, { close() {} })
+    const failure = new Error('host toggle failed')
+    try {
+      const supersedeAndThrow = () => {
+        toolbar.setToggleState('toggle', false)
+        throw failure
+      }
+      toolbar.addButton({
+        name: 'toggle', toggle: true, icon: 'initial', onClick() {},
+        onStateChange(active) {
+          if (active) {
+            if (stage === 'callback') supersedeAndThrow()
+            return supersedeAndThrow
+          }
+          return 'latest'
+        },
+      })
+      const button = toolbar.element.children[0]
+      assert.throws(() => toolbar.setToggleState('toggle', true), error => error === failure)
+      assert.equal(button.attributes.get('aria-pressed'), 'false')
+      assert.equal(button.innerHTML, 'latest')
+    } finally { toolbar.destroy(); globalThis.document = previousDocument }
+  })
+}
