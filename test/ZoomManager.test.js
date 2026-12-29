@@ -314,3 +314,49 @@ test('attached image and container resize clamp existing pan and rebase an activ
   } finally { manager.destroy() }
   assert.equal(observers[1]?.disconnected, true)
 })
+
+test('zoom responds to a native double-click, not two rapid independent clicks', () => {
+  const container = new FakeContainer()
+  const events = []
+  const manager = new ZoomManager({ emit(type, payload) { events.push([type, payload.scale]) } }, {})
+  try {
+    manager.attach(container)
+    container.dispatch('click', { detail: 1, clientX: 10 })
+    container.dispatch('click', { detail: 1, clientX: 90 })
+    assert.equal(manager.getScale(), 1)
+    assert.deepEqual(events, [])
+    let prevented = false
+    container.dispatch('dblclick', { detail: 2, preventDefault() { prevented = true } })
+    assert.equal(manager.getScale(), 2)
+    assert.equal(prevented, true)
+    container.dispatch('dblclick', { detail: 2 })
+    assert.equal(manager.getScale(), 1)
+    assert.deepEqual(events, [['zoom:change', 2], ['zoom:change', 1]])
+  } finally { manager.destroy() }
+  assert.equal(container.handlers.size, 0)
+})
+
+test('native double-click honors cancellation, primary button, configured bounds and attachment lifetime', () => {
+  const first = new FakeContainer(), second = new FakeContainer()
+  const events = []
+  const manager = new ZoomManager({ emit(type, payload) { events.push([type, payload.scale]) } }, { zoomMin: 1.5, zoomMax: 1.8, zoomStep: .5 })
+  try {
+    manager.attach(first)
+    first.dispatch('dblclick', { defaultPrevented: true })
+    first.dispatch('dblclick', { button: 2 })
+    assert.equal(manager.getScale(), 1.5)
+    assert.deepEqual(events, [])
+    first.dispatch('dblclick', { detail: 2 })
+    assert.equal(manager.getScale(), 1.8)
+    first.dispatch('dblclick', { detail: 2 })
+    assert.equal(manager.getScale(), 1.5)
+    manager.attach(second)
+    assert.equal(first.handlers.size, 0)
+    first.dispatch('dblclick', { detail: 2 })
+    assert.equal(manager.getScale(), 1.5)
+    second.dispatch('dblclick', { detail: 2 })
+    assert.equal(manager.getScale(), 1.8)
+    assert.deepEqual(events, [['zoom:change', 1.8], ['zoom:change', 1.5], ['zoom:change', 1.8]])
+  } finally { manager.destroy() }
+  assert.equal(second.handlers.size, 0)
+})

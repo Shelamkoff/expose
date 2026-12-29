@@ -82,6 +82,143 @@ try {
   }
   console.log('Browser lifecycle passed:', result)
 
+  // Only the browser's actual double-click gesture may toggle zoom. A pair
+  // of distinct clicks or a click after a captured pan is not a double-click.
+  const zoomClickPage = await newFixturePage(browser, { viewport: { width: 1000, height: 700 }, reducedMotion: 'reduce' })
+  const zoomClickUrl = `http://${host}:${port}/__expose_zoom_doubleclick__`
+  await zoomClickPage.route(zoomClickUrl, route => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+    <link rel="stylesheet" href="/styles/expose.css">
+    <script type="importmap">{"imports":{"@shelamkoff/event-bus":"/node_modules/@shelamkoff/event-bus/dist/index.js"}}</script>` }))
+  const zoomClickErrors = []
+  zoomClickPage.on('pageerror', error => zoomClickErrors.push(error.message))
+  let doubleClickCases = 0, nativeTouchDouble = false
+  try {
+    await zoomClickPage.goto(zoomClickUrl)
+    await zoomClickPage.evaluate(async () => {
+      const { Expose, createZoom } = await import('/src/index.js')
+      const canvas = document.createElement('canvas')
+      canvas.width = 800; canvas.height = 600
+      const context = canvas.getContext('2d'); context.fillStyle = '#d52b39'; context.fillRect(0, 0, 800, 600)
+      const source = canvas.toDataURL()
+      function point() {
+        const image = [...document.querySelectorAll('.expose__slide')].find(slide => slide.style.display !== 'none').querySelector('.expose__image')
+        const r = image.getBoundingClientRect()
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+      }
+      window.zoomClicks = { point, async setup(options = {}) {
+        this.gallery?.destroy()
+        const zoom = createZoom(options), gallery = new Expose([{ src: source }, { src: source }], {
+          animation: 'none', closeOnBackdrop: false, plugins: [zoom],
+        })
+        this.gallery = gallery; this.zoom = zoom; this.trace = []; this.scales = []
+        gallery.on('zoom:change', event => this.scales.push(event.scale))
+        await gallery.open(); await document.querySelector('.expose__image').decode()
+        const root = document.querySelector('.expose')
+        for (const type of ['click', 'dblclick']) root.addEventListener(type, event => this.trace.push({
+          type, detail: event.detail, trusted: event.isTrusted, x: event.clientX, y: event.clientY,
+        }), true)
+        for (const image of root.querySelectorAll('.expose__image')) image.style.transition = 'none'
+        return point()
+      }, read() {
+        const slide = [...document.querySelectorAll('.expose__slide')].find(item => item.style.display !== 'none')
+        return { scale: this.zoom.getScale(), trace: [...this.trace], scales: [...this.scales],
+          transform: slide.querySelector('.expose__image').style.transform }
+      } }
+    })
+    const setup = (options = {}) => zoomClickPage.evaluate(options => window.zoomClicks.setup(options), options)
+    const read = () => zoomClickPage.evaluate(() => window.zoomClicks.read())
+    const assertDistinct = (label, state, scale) => {
+      const clicks = state.trace.filter(event => event.type === 'click')
+      if (clicks.length !== 2 || clicks.some(event => !event.trusted || event.detail !== 1)
+        || state.trace.some(event => event.type === 'dblclick') || state.scale !== scale) {
+        throw new Error(`Independent ${label} were treated as a double-click: ${JSON.stringify(state)}`)
+      }
+      doubleClickCases++
+    }
+    const assertDouble = (state, scale, events) => {
+      if (!state.trace.some(event => event.type === 'dblclick' && event.trusted) || state.scale !== scale
+        || JSON.stringify(state.scales) !== JSON.stringify(events)) throw new Error('Native double-click lost zoom toggle: ' + JSON.stringify(state))
+      doubleClickCases++
+    }
+    let point = await setup()
+    await zoomClickPage.mouse.click(point.x - 170, point.y)
+    await zoomClickPage.mouse.click(point.x + 170, point.y)
+    assertDistinct('mouse clicks', await read(), 1)
+    for (const sameRelease of [false, true]) {
+      point = await setup()
+      await zoomClickPage.evaluate(() => { window.zoomClicks.zoom.zoomIn(); window.zoomClicks.zoom.zoomIn() })
+      const before = await read()
+      await zoomClickPage.mouse.move(point.x, point.y); await zoomClickPage.mouse.down()
+      await zoomClickPage.mouse.move(point.x + 125, point.y, { steps: 4 }); await zoomClickPage.mouse.up()
+      const panned = await read()
+      if (panned.transform === before.transform || panned.scale !== 2) throw new Error('Native pan fixture did not establish its translation')
+      await zoomClickPage.mouse.click(point.x + (sameRelease ? 125 : -125), point.y)
+      const after = await read()
+      assertDistinct('pan and subsequent mouse click', after, 2)
+      if (after.transform !== panned.transform) throw new Error('Independent click changed a completed pan')
+    }
+    point = await setup()
+    await zoomClickPage.mouse.dblclick(point.x, point.y, { delay: 30 })
+    assertDouble(await read(), 2, [2])
+    await zoomClickPage.waitForTimeout(600)
+    await zoomClickPage.mouse.dblclick(point.x, point.y, { delay: 30 })
+    assertDouble(await read(), 1, [2, 1])
+    point = await setup({ min: 1.5, max: 1.8, step: .5 })
+    await zoomClickPage.evaluate(() => document.querySelector('.expose__slide').addEventListener('dblclick', event => event.preventDefault(), { once: true, capture: true }))
+    await zoomClickPage.mouse.dblclick(point.x, point.y)
+    assertDouble(await read(), 1.5, [])
+    await zoomClickPage.waitForTimeout(600)
+    await zoomClickPage.mouse.dblclick(point.x, point.y)
+    assertDouble(await read(), 1.8, [1.8])
+    // Navigation detaches the old image listener; reopen has a newly owned
+    // listener and the configured minimum, not a leftover click sequence.
+    await zoomClickPage.evaluate(async () => {
+      const { gallery, zoom } = window.zoomClicks
+      const retired = document.querySelector('.expose__slide')
+      await gallery.goTo(1)
+      retired.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2, button: 0 }))
+      if (zoom.getScale() !== 1.5) throw new Error('Retired slide toggled the new image')
+      await gallery.close(); await gallery.open(0)
+      if (zoom.getScale() !== 1.5) throw new Error('Reopened zoom did not reset to minimum')
+      await document.querySelector('.expose__image').decode()
+    })
+    point = await zoomClickPage.evaluate(() => window.zoomClicks.point())
+    await zoomClickPage.mouse.dblclick(point.x, point.y)
+    if ((await read()).scale !== 1.8) throw new Error('Reopened image lost native double-click zoom')
+    doubleClickCases++
+    point = await setup({ min: 2, max: 2 })
+    await zoomClickPage.mouse.dblclick(point.x, point.y)
+    assertDouble(await read(), 2, [])
+    if (engineName === 'chromium') {
+      const session = await zoomClickPage.context().newCDPSession(zoomClickPage)
+      try {
+        await session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 })
+        const tap = async (x, y) => {
+          await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 0 }] })
+          await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+        }
+        point = await setup()
+        await tap(point.x - 170, point.y); await tap(point.x + 170, point.y)
+        await zoomClickPage.waitForFunction(() => window.zoomClicks.read().trace.filter(event => event.type === 'click').length === 2)
+        assertDistinct('browser-emulated touch taps', await read(), 1)
+        point = await setup()
+        await tap(point.x, point.y); await tap(point.x, point.y)
+        await zoomClickPage.waitForFunction(() => window.zoomClicks.read().trace.filter(event => event.type === 'click').length === 2)
+        // Engines own recognition of touch double-clicks. Do not invent a
+        // separate tap heuristic for a browser that emits only clicks.
+        const state = await read()
+        nativeTouchDouble = state.trace.some(event => event.type === 'dblclick' && event.trusted)
+        if (nativeTouchDouble) assertDouble(state, 2, [2])
+        else if (state.scale !== 1) throw new Error('Touch clicks toggled zoom without a native double-click')
+      } finally { await session.detach() }
+    }
+    if (zoomClickErrors.length) throw new Error(zoomClickErrors.join('\n'))
+    console.log(`Native double-click zoom gesture passed (${doubleClickCases} cases, browserEmulatedTouchDouble=${nativeTouchDouble})`)
+  } finally {
+    try { await zoomClickPage.evaluate(() => window.zoomClicks?.gallery?.destroy()) }
+    finally { await zoomClickPage.close() }
+  }
+
   // A sibling overlay cannot cover a lower gallery in the browser's
   // fullscreen top layer. The next open must await actual native exit
   // before it owns document focus, keyboard input or visible controls.
@@ -444,9 +581,7 @@ try {
         for (let drag = 0; drag < 3; drag++) {
           await resizePage.mouse.move(...scenario.start); await resizePage.mouse.down()
           await resizePage.mouse.move(...scenario.end, { steps: 4 }); await resizePage.mouse.up()
-          // Distinct pans must not be interpreted as the plugin's documented
-          // double-click zoom toggle (300 ms).
-          if (drag < 2) await resizePage.waitForTimeout(330)
+          // Consecutive pans must remain pans without an artificial click timeout.
         }
       }
       const before = await readZoom()

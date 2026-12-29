@@ -65,16 +65,12 @@ export class ZoomManager {
   /** @type {number} */
   #pinchStartScale = 1
 
-  /* ── Double-click ── */
-  /** @type {number} */
-  #lastClickTime = 0
-
   /* ── Bound handlers ── */
   #onWheel
   #onPointerDown
   #onPointerMove
   #onPointerUp
-  #onClick
+  #onDoubleClick
 
   /**
    * @param {{ emit(event: string, data?: any): void }} emitter
@@ -96,7 +92,7 @@ export class ZoomManager {
     this.#onPointerDown = (e) => this.#handlePointerDown(e)
     this.#onPointerMove = (e) => this.#handlePointerMove(e)
     this.#onPointerUp = (e) => this.#handlePointerUp(e)
-    this.#onClick = (e) => this.#handleClick(e)
+    this.#onDoubleClick = (e) => this.#handleDoubleClick(e)
   }
 
   /**
@@ -116,7 +112,7 @@ export class ZoomManager {
     this.#container.addEventListener('pointerup', this.#onPointerUp)
     this.#container.addEventListener('pointercancel', this.#onPointerUp)
     this.#container.addEventListener('lostpointercapture', this.#onPointerUp)
-    this.#container.addEventListener('click', this.#onClick)
+    this.#container.addEventListener('dblclick', this.#onDoubleClick)
 
     this.#container.style.touchAction = 'none'
     this.#applyTransform()
@@ -137,14 +133,13 @@ export class ZoomManager {
     this.#container.removeEventListener('pointerup', this.#onPointerUp)
     this.#container.removeEventListener('pointercancel', this.#onPointerUp)
     this.#container.removeEventListener('lostpointercapture', this.#onPointerUp)
-    this.#container.removeEventListener('click', this.#onClick)
+    this.#container.removeEventListener('dblclick', this.#onDoubleClick)
 
     this.#container.style.touchAction = ''
     this.#container = null
     this.#target = null
     this.#pointers.clear()
     this.#isPanning = false
-    this.#lastClickTime = 0
     this.#syncSwipeOwnership()
   }
 
@@ -407,20 +402,16 @@ export class ZoomManager {
 
   /* ── Double-click toggle ── */
   /** @param {MouseEvent} e */
-  #handleClick(e) {
-    const now = Date.now()
-    if (now - this.#lastClickTime < 300) {
-      // Double click
-      e.preventDefault()
-      if (this.#scale > this.#minScale) {
-        this.#setScale(this.#minScale)
-      } else {
-        const target = Math.min(this.#maxScale, Math.max(2, this.#minScale + this.#step))
-        this.#setScale(target, e.clientX, e.clientY)
-      }
-      this.#lastClickTime = 0
+  #handleDoubleClick(e) {
+    // Use the browser's gesture recognition. Two unrelated clicks (including
+    // a click synthesized after a captured pan) are not a double-click.
+    if (!this.#target || e.defaultPrevented || e.button !== 0) return
+    e.preventDefault()
+    if (this.#scale > this.#minScale) {
+      this.#setScale(this.#minScale)
     } else {
-      this.#lastClickTime = now
+      const target = Math.min(this.#maxScale, Math.max(2, this.#minScale + this.#step))
+      this.#setScale(target, e.clientX, e.clientY)
     }
   }
 

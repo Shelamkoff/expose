@@ -553,8 +553,12 @@ async function run() {
   assert(highMinImage.style.transform.includes('translate3d(25px'),
     'zoomMin > 1 should permit panning an image larger than its viewport')
   minPointer('pointerup', 75)
+  const beforeIndependentClicks = highMinImage.style.transform
   highMinContainer.dispatchEvent(new MouseEvent('click', { clientX: 50, clientY: 50, bubbles: true }))
   highMinContainer.dispatchEvent(new MouseEvent('click', { clientX: 50, clientY: 50, bubbles: true }))
+  assert(highMinZoom.getScale() === 2 && highMinImage.style.transform === beforeIndependentClicks,
+    'independent clicks must not change the configured minimum or pan')
+  highMinContainer.dispatchEvent(new MouseEvent('dblclick', { clientX: 50, clientY: 50, detail: 2, button: 0, bubbles: true }))
   assert(highMinZoom.getScale() === 2.5, 'double-click zoom ignored a configured minimum at 2x')
   highMinZoom.destroy()
   highMinContainer.remove()
