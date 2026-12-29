@@ -39,10 +39,19 @@ export function createDownload() {
     try { previous.abort() } finally { closing = false }
   }
 
+  /** @param {import('../types').PluginContext} context @param {import('../types').SlideData} slide */
+  function canDownload(context, slide) {
+    if (slide.download) return true
+    const type = context.resolveType(slide.src)
+    return type === 'image' || type === 'video'
+  }
+
   async function download() {
     if (!ctx || closing) return
     const slide = ctx.getSlide()
-    if (!slide) return
+    // Direct plugin commands use the same media admission as their toolbar.
+    // A hidden action must not supersede an existing valid download.
+    if (!slide || !canDownload(ctx, slide)) return
 
     const document = ctx.getOverlay?.()?.ownerDocument ?? ctx.options?.ownerDocument ?? globalThis.document
     const view = document?.defaultView ?? globalThis
@@ -98,11 +107,7 @@ export function createDownload() {
         name: 'download',
         icon: ICON,
         title: 'Download',
-        visible: (slide) => {
-          return !!slide.download
-            || context.resolveType(slide.src) === 'image'
-            || context.resolveType(slide.src) === 'video'
-        },
+        visible: slide => canDownload(context, slide),
         onClick: () => download(),
       })
       unsubs.push(context.on('close', abortRequest))

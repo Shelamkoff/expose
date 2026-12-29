@@ -118,6 +118,57 @@ try {
     }
     return { small, large, video: URL.createObjectURL(blob) }
   })
+  // Direct plugin commands must agree with the rendered download action.
+  // Use only local synthetic media, and intercept the action before any
+  // download or new-tab navigation can occur.
+  const downloadCases = await page.evaluate(async ({ source, frameUrl }) => {
+    const { Expose, createDownload } = await import('/src/index.js')
+    const frame = { type: 'iframe', url: frameUrl, title: 'Local fixture' }
+    const custom = document => document.createElement('article')
+    const cases = [
+      { name: 'iframe', slide: { src: frame }, target: null },
+      { name: 'iframe false', slide: { src: frame, download: false }, target: null },
+      { name: 'image', slide: { src: source.small }, target: source.small },
+      { name: 'image false', slide: { src: source.small, download: false }, target: source.small },
+      { name: 'video', slide: { src: { type: 'video', url: source.video } }, target: source.video },
+      { name: 'custom without URL', slide: { src: custom }, target: null },
+      { name: 'iframe explicit true', slide: { src: frame, download: true }, target: frameUrl },
+      { name: 'iframe explicit URL', slide: { src: frame, download: source.small }, target: source.small },
+      { name: 'custom explicit URL', slide: { src: custom, download: source.small }, target: source.small },
+    ]
+    const previousFetch = window.fetch, previousClick = HTMLAnchorElement.prototype.click, previousOpen = window.open
+    const fetched = [], clicked = [], opened = [], rows = []
+    window.fetch = async url => {
+      fetched.push(url)
+      return new Response(new Blob(['local fixture'], { type: 'image/png' }))
+    }
+    HTMLAnchorElement.prototype.click = function () { clicked.push(this.download) }
+    window.open = url => { opened.push(url); return null }
+    try {
+      for (const item of cases) {
+        const plugin = createDownload()
+        const gallery = new Expose([item.slide], { animation: 'none', plugins: [plugin] })
+        try {
+          await gallery.open()
+          const button = document.querySelector('.expose [data-name="download"]')
+          const visible = Boolean(button && getComputedStyle(button).display !== 'none')
+          fetched.length = clicked.length = opened.length = 0
+          await plugin.download()
+          rows.push({ name: item.name, visible, expected: item.target !== null,
+            correctTarget: item.target === null ? fetched.length === 0 : fetched.length === 1 && fetched[0] === item.target,
+            requests: fetched.length, clicks: clicked.length, opened: opened.length })
+        } finally { gallery.destroy() }
+      }
+      return rows
+    } finally { window.fetch = previousFetch; HTMLAnchorElement.prototype.click = previousClick; window.open = previousOpen }
+  }, { source: backdropSource, frameUrl: backdropFrameUrl })
+  for (const row of downloadCases) {
+    if (row.visible !== row.expected || !row.correctTarget || row.clicks !== Number(row.expected) || row.opened !== 0) {
+      throw new Error(`Download command does not match media availability: ${JSON.stringify(row)}`)
+    }
+  }
+  console.log(`Download media availability passed: ${downloadCases.length} cases`)
+
   let backdropCases = 0
   try {
     const scenarios = [

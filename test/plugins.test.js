@@ -745,3 +745,46 @@ test('autoplay can retry after host timer registration fails', () => {
     assert.equal(timers.size, 1)
   } finally { autoplay.destroy() }
 })
+
+
+test('unavailable direct downloads do not supersede an already admitted media request', async () => {
+  const requests = [], clicks = [], revoked = []
+  let resolve
+  let slide = { src: { type: 'image', url: '/local-pixel.png' } }
+  let toolbar
+  const plugin = createDownload()
+  const ownerDocument = {
+    baseURI: 'http://127.0.0.1/',
+    defaultView: {
+      fetch: (url, { signal }) => {
+        requests.push({ url, signal })
+        return new Promise(complete => { resolve = complete })
+      },
+      URL: { createObjectURL: () => 'blob:local-fixture', revokeObjectURL: url => revoked.push(url) },
+      open: () => { throw new Error('Unexpected fallback') },
+    },
+    body: { appendChild() {} },
+    createElement: () => ({ click() { clicks.push('click') }, remove() {} }),
+  }
+  plugin.install({ options: { ownerDocument }, getSlide: () => slide,
+    resolveType: src => typeof src === 'function' ? 'render' : src.type,
+    toolbar: { add(config) { toolbar = config }, remove() {} }, on() { return () => {} },
+  })
+  try {
+    assert.equal(toolbar.visible(slide), true)
+    const pending = plugin.download()
+    for (const disabled of [{ src: { type: 'iframe', url: '/local-frame.html' } },
+      { src: { type: 'iframe', url: '/local-frame.html' }, download: false }, { src: () => {} }]) {
+      slide = disabled
+      assert.equal(toolbar.visible(slide), false)
+      const unavailable = plugin.download()
+      assert.equal(requests.length, 1)
+      assert.equal(requests[0].signal.aborted, false)
+      await unavailable
+    }
+    resolve({ ok: true, blob: async () => new Blob(['fixture'], { type: 'image/png' }) })
+    await pending
+    assert.deepEqual(clicks, ['click'])
+    assert.deepEqual(revoked, ['blob:local-fixture'])
+  } finally { plugin.destroy() }
+})
