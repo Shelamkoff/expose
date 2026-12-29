@@ -1246,6 +1246,37 @@ test('focused thumbnails follow their slide when the collection changes', async 
   } finally { gallery.destroy() }
 }))
 
+test('tile transitions display the same selected responsive images as the slides', async () => withDOM(async ({ document }) => {
+  const { AnimationManager } = await import('../src/index.js')
+  const observed = []
+  document.defaultView = {
+    requestAnimationFrame: callback => setImmediate(() => callback(0)),
+    cancelAnimationFrame: clearImmediate,
+    setTimeout: callback => setImmediate(callback),
+    clearTimeout: clearImmediate,
+  }
+  for (const [name, expected] of [['blinds', 8], ['scatter', 40], ['puzzle', 48]]) {
+    const track = document.createElement('div')
+    const from = track.appendChild(document.createElement('div'))
+    const to = track.appendChild(document.createElement('div'))
+    for (const [slide, label] of [[from, 'from'], [to, 'to']]) {
+      const image = slide.appendChild(document.createElement('img'))
+      image.src = '/fallback-' + label + '.png'
+      image.currentSrc = label === 'from' ? '/selected-from.png' : ''
+      const append = slide.appendChild.bind(slide)
+      slide.appendChild = element => {
+        for (const tile of element.children) observed.push(tile.style.backgroundImage)
+        return append(element)
+      }
+    }
+    observed.length = 0
+    await new AnimationManager(64).transition(from, to, 1, name)
+    const expectedImages = Array.from({ length: expected }, (_, i) =>
+      name === 'blinds' || i < expected / 2 ? 'url("/selected-from.png")' : 'url("/fallback-to.png")')
+    assert.deepEqual(observed, expectedImages, name)
+  }
+}))
+
 test('built-in transitions keep the destination visible and remove temporary image tiles', async t => withDOM(async ({ document }) => {
   const { AnimationManager } = await import('../src/index.js')
   // Only the scheduling boundary is virtual. A frame advances time without
