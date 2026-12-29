@@ -31,15 +31,23 @@ export function createThumbnails(options = {}) {
       unsubs.push(
         context.on('open', () => {
           const overlay = context.getOverlay()
-          if (!overlay) return
+          if (!overlay || !context.isOpen()) return
 
-          thumbnails = new Thumbnails(
+          const strip = new Thumbnails(
             { goTo: (index) => context.goTo(index) },
             { thumbnailWidth: width, thumbnailHeight: height, ownerDocument: overlay.ownerDocument },
           )
-          thumbnails.build(context.getSlides())
-          thumbnails.setActive(context.getIndex())
-          overlay.appendChild(thumbnails.element)
+          thumbnails = strip
+          strip.build(context.getSlides())
+          if (thumbnails !== strip || !context.isOpen() || context.getOverlay() !== overlay) {
+            strip.destroy()
+            return
+          }
+          // Measure the selected thumbnail only after the strip is mounted.
+          overlay.appendChild(strip.element)
+          if (thumbnails === strip && context.isOpen() && context.getOverlay() === overlay) {
+            strip.setActive(context.getIndex())
+          }
         }),
 
         context.on('slide:change', ({ index }) => {

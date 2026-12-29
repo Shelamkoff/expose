@@ -227,6 +227,63 @@ try {
   }
   console.log('Custom positive tabindex order stays inside the gallery')
 
+  const beforeThumbnailViewport = page.viewportSize()
+  await page.setViewportSize({ width: 400, height: 500 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  try {
+    for (const dir of ['ltr', 'rtl']) {
+      const states = await page.evaluate(async dir => {
+        const { Expose, createThumbnails } = await import('/src/index.js')
+        const previousDir = document.documentElement.getAttribute('dir')
+        document.documentElement.dir = dir
+        const slides = Array.from({ length: 24 }, (_, index) => ({ src: doc => {
+          const element = doc.createElement('span')
+          element.textContent = `Slide ${index + 1}`
+          return element
+        } }))
+        const gallery = new Expose(slides, {
+          animation: 'none', loop: false, startIndex: 22, plugins: [createThumbnails()],
+        })
+        const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+        const read = () => {
+          const strip = document.querySelector('.expose__thumbnails')
+          const active = strip.querySelector('[aria-current="true"]')
+          const outer = strip.getBoundingClientRect(), inner = active.getBoundingClientRect()
+          return { index: gallery.getIndex(), label: active.getAttribute('aria-label'),
+            overflow: strip.scrollWidth > strip.clientWidth, scroll: strip.scrollLeft,
+            visible: inner.left >= outer.left - 1 && inner.right <= outer.right + 1 }
+        }
+        try {
+          await gallery.open()
+          await settle()
+          const initial = read()
+          await gallery.goTo(21)
+          await settle()
+          const moved = read()
+          await gallery.close()
+          await gallery.open(19)
+          await settle()
+          return [initial, moved, read()]
+        } finally {
+          gallery.destroy()
+          if (previousDir === null) document.documentElement.removeAttribute('dir')
+          else document.documentElement.setAttribute('dir', previousDir)
+        }
+      }, dir)
+      for (const [position, index] of [22, 21, 19].entries()) {
+        const state = states[position]
+        if (state.index !== index || state.label !== `Go to slide ${index + 1}`
+          || !state.overflow || !state.visible || (dir === 'ltr' ? state.scroll <= 0 : state.scroll >= 0)) {
+          throw new Error(`${dir}: selected thumbnail did not scroll into view: ${JSON.stringify(state)}`)
+        }
+      }
+    }
+  } finally {
+    if (beforeThumbnailViewport) await page.setViewportSize(beforeThumbnailViewport)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+  }
+  console.log('Initial and reopened selected thumbnails scroll into view in both directions')
+
   await page.evaluate(async () => {
     const { Expose } = await import('/src/index.js')
     const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR42mNk+M/wHwAF/gL+Av7lWQAAAABJRU5ErkJggg=='
