@@ -207,7 +207,7 @@ Slide mutations are supported while open, except during closing and the guarded 
 
 Multiple galleries share a reference-counted body scroll lock. Only the topmost open gallery handles global keyboard input, and focus is restored to the original host element after the final gallery closes.
 
-Rendered slides are windowed to at most `2 * preload + 1` entries (or the total slide count). Revisited slides may be rendered again; custom renderers should release resources in `destroy()`. Preloaded videos do not autoplay until active, and inactive iframes load `about:blank` until selected. The active animation automatically becomes `none` when the user prefers reduced motion.
+Rendered slides are windowed to at most `2 * preload + 1` entries (or the total slide count). Revisited slides may be rendered again; custom renderers should release resources in `destroy()`. Preloaded videos do not autoplay until active, and inactive iframes load `about:blank` until selected. The active animation automatically becomes `none` when the user prefers reduced motion. The counter updates without rolling, and the autoplay bar becomes a static playback indicator instead of animated elapsed progress.
 
 ## Events
 

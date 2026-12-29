@@ -405,6 +405,20 @@ test('adding a slide during navigation keeps the outgoing wrapper until the tran
   }
 }))
 
+test('reduced-motion counter updates immediately without retaining a rolling transition', async () => withDOM(async ({ document }) => {
+  globalThis.matchMedia = () => ({ matches: true })
+  const gallery = new Expose(slides(3), { animation: 'fade', toolbar: ['counter'] })
+  try {
+    await gallery.open()
+    await gallery.goTo(1)
+    const number = document.querySelector('.expose__counter-num')
+    assert.equal(number.textContent, '2')
+    assert.ok(!number.style.transform)
+    assert.ok(!number.style.opacity)
+    assert.equal(number.style.transition, 'none')
+  } finally { gallery.destroy() }
+}))
+
 test('autoplay started by an earlier open callback displays its progress bar', async () => withDOM(async ({ document }) => {
   const autoplay = createAutoplay({ interval: 60000 })
   const gallery = new Expose(slides(3), { animation: 'none' })

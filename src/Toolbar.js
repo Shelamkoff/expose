@@ -233,6 +233,21 @@ export class Toolbar {
       this.#counterSuffix.textContent = suffix
     }
 
+    const view = this.#el.ownerDocument?.defaultView ?? globalThis
+    if (view.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      this.#counterAnimId++
+      if (this.#counterTimer !== null) view.clearTimeout(this.#counterTimer)
+      this.#counterTimer = null
+      this.#lastIndex = current
+      if (this.#counterNum) {
+        this.#counterNum.textContent = String(num)
+        this.#counterNum.style.transition = 'none'
+        this.#counterNum.style.transform = ''
+        this.#counterNum.style.opacity = ''
+      }
+      return
+    }
+
     // Same index: update total text without animating the current number.
     if (this.#lastIndex === current) return
 

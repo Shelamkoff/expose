@@ -82,6 +82,32 @@ try {
   }
   console.log('Browser lifecycle passed:', result)
 
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  try {
+    await page.evaluate(async () => {
+      const { Expose, createAutoplay } = await import('/src/index.js')
+      const autoplay = createAutoplay({ interval: 60000 })
+      const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR42mNk+M/wHwAF/gL+Av7lWQAAAABJRU5ErkJggg=='
+      const gallery = new Expose([{ src: pixel }, { src: pixel }],
+        { animation: 'none', toolbar: ['counter'], plugins: [autoplay] })
+      try {
+        await gallery.open()
+        autoplay.start()
+        await gallery.goTo(1)
+        const num = document.querySelector('.expose__counter-num')
+        const bar = document.querySelector('.expose__autoplay-bar')
+        if (num.textContent !== '2' || getComputedStyle(num).transitionDuration !== '0s'
+          || getComputedStyle(num).transform !== 'none') throw new Error('Reduced-motion counter still rolls')
+        if (getComputedStyle(bar).animationName !== 'none' || bar.getBoundingClientRect().width <= 0) {
+          throw new Error('Reduced-motion autoplay indicator is not static and visible')
+        }
+        autoplay.stop()
+        if (getComputedStyle(bar).display !== 'none') throw new Error('Stopped autoplay leaves its indicator visible')
+      } finally { gallery.destroy() }
+    })
+    console.log('Reduced-motion counter and static autoplay indicator passed')
+  } finally { await page.emulateMedia({ reducedMotion: 'no-preference' }) }
+
   const frameUrl = `http://${host}:${port}/__expose_focus__`
   await page.route(frameUrl, route => route.fulfill({
     contentType: 'text/html', body: '<input aria-label="Slide input">',

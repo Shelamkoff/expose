@@ -349,8 +349,14 @@
   .expose__nav::before,
   .expose__toolbar-btn::before,
   .expose__thumb,
+  .expose__counter-num,
   .expose__autoplay-bar--active {
     transition: none !important;
     animation: none !important;
+  }
+
+  /* Static playback indicator instead of an animated progress meter. */
+  .expose__autoplay-bar--active {
+    width: 100%;
   }
 }
