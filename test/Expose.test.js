@@ -415,6 +415,26 @@ test('failed custom animation cannot leave selected slide invisible', async () =
   }
 }))
 
+test('stacked galleries restore focus without Array.prototype.at', async () => withDOM(async ({ document, button }) => {
+  const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'at')
+  const first = new Expose(slides(1), { animation: 'none' })
+  const second = new Expose(slides(1), { animation: 'none' })
+  try {
+    delete Array.prototype.at
+    await first.open()
+    const previous = document.activeElement
+    await second.open()
+    await second.close()
+    assert.equal(document.activeElement, previous)
+    await first.close()
+    assert.equal(document.activeElement, button)
+  } finally {
+    if (descriptor) Object.defineProperty(Array.prototype, 'at', descriptor)
+    second.destroy()
+    first.destroy()
+  }
+}))
+
 test('last gallery restores focus even if underlying gallery closed first', async () => withDOM(async ({ document, button }) => {
   const first = new Expose(slides(1), { animation: 'none' })
   const second = new Expose(slides(1), { animation: 'none' })

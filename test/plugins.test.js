@@ -400,10 +400,11 @@ test('destroy cannot leave autoplay running when a stop observer calls start', (
   assert.deepEqual(events, ['autoplay:start', 'autoplay:stop'])
 })
 
-function galleryDownload() {
+function galleryDownload(ownerDocument) {
   const handlers = new Map()
   const plugin = createDownload()
   plugin.install({
+    options: { ownerDocument },
     getSlide: () => ({ src: 'https://example.test/image.jpg', download: true }),
     resolveType: () => 'image',
     toolbar: { add() {}, remove() {} },
@@ -449,6 +450,52 @@ test('an aborted download ignores a late response without buffering its body', a
     assert.deepEqual({ reads, cancels }, { reads: 0, cancels: 1 })
   } finally { plugin.destroy() }
 })
+
+test('download cancels the unread response body before falling back on HTTP errors', async () => {
+  const calls = []
+  const { plugin } = galleryDownload({
+    baseURI: 'https://example.test/',
+    defaultView: {
+      open: url => calls.push(url),
+      fetch: async () => new Response(new ReadableStream({
+        cancel() { calls.push('cancel') },
+      }), { status: 503 }),
+    },
+  })
+  try {
+    await plugin.download()
+    assert.deepEqual(calls, ['cancel', 'https://example.test/image.jpg'])
+  } finally { plugin.destroy() }
+})
+
+for (const action of ['throw', 'close']) {
+  test(`download cleans up its temporary link on ${action}`, async () => {
+    const calls = []
+    const view = {
+      fetch: async () => new Response(new Blob(['image'])),
+      URL: {
+        createObjectURL: () => 'blob:test',
+        revokeObjectURL: url => calls.push('revoke ' + url),
+      },
+      open: () => calls.push('fallback'),
+    }
+    const { plugin, close } = galleryDownload({
+      baseURI: 'https://example.test/',
+      defaultView: view,
+      createElement: () => ({
+        click() { calls.push('click'); throw new Error('activation failed') },
+        remove() { calls.push('remove') },
+      }),
+      body: { appendChild() { if (action === 'close') close() } },
+    })
+    try {
+      await plugin.download()
+      assert.deepEqual(calls, action === 'throw'
+        ? ['click', 'remove', 'fallback', 'revoke blob:test']
+        : ['remove', 'revoke blob:test'])
+    } finally { plugin.destroy() }
+  })
+}
 
 test('closing a gallery cannot start another download through the abort listener', async t => {
   const { plugin, close } = galleryDownload()

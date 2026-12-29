@@ -9,6 +9,10 @@ import { lockBodyScroll, unlockBodyScroll, resolveType } from './utils.js'
 const ownedPluginInstances = new WeakSet()
 const modalStates = new WeakMap()
 
+function lastItem(items) {
+  return items[items.length - 1]
+}
+
 function modalState(document) {
   let state = modalStates.get(document)
   if (!state) {
@@ -938,7 +942,7 @@ export class Expose {
 
     // Keyboard
     this.#keyHandler = (e) => {
-      if (modalState(document).instances.at(-1) !== this || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return
+      if (lastItem(modalState(document).instances) !== this || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return
       if (e.key === 'Escape') {
         e.preventDefault()
         void this.close()
@@ -988,8 +992,8 @@ export class Expose {
     guard.tabIndex = 0
     guard.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none'
     guard.addEventListener('focus', () => {
-      if (modalState(document).instances.at(-1) !== this) return
-      const last = this.#focusableElements().at(-1)
+      if (lastItem(modalState(document).instances) !== this) return
+      const last = lastItem(this.#focusableElements())
       ;(last ?? this.#overlay).focus({ preventScroll: true })
     }, { signal })
     signal.addEventListener('abort', () => guard.remove(), { once: true })
@@ -1083,7 +1087,7 @@ export class Expose {
       return
     }
     const first = focusable[0]
-    const last = focusable.at(-1)
+    const last = lastItem(focusable)
     if (!this.#overlay.contains(document.activeElement)) {
       event.preventDefault()
       ;(event.shiftKey ? last : first).focus()
@@ -1103,7 +1107,7 @@ export class Expose {
     try {
       const document = this.#document
       const state = modalState(document)
-      const wasTopmost = state.instances.at(-1) === this
+      const wasTopmost = lastItem(state.instances) === this
       const previousFocus = this.#previousFocus
       this.#teardownDOM()
       const index = state.instances.lastIndexOf(this)
@@ -1114,7 +1118,7 @@ export class Expose {
       }
 
       if (wasTopmost) {
-        const underneath = state.instances.at(-1)
+        const underneath = lastItem(state.instances)
         if (underneath?.#overlay) {
           restoreFocus(document, previousFocus, underneath.#overlay)
         } else {

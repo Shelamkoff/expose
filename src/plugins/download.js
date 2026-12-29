@@ -61,11 +61,11 @@ export function createDownload() {
     let blobUrl
     try {
       const response = await view.fetch(url, { signal })
-      if (signal.aborted || !ctx) {
+      if (signal.aborted || !ctx || !response.ok) {
         void response.body?.cancel().catch(() => {})
-        return
+        if (signal.aborted || !ctx) return
+        throw new Error(`Download failed with HTTP ${response.status}`)
       }
-      if (!response.ok) throw new Error(`Download failed with HTTP ${response.status}`)
       const blob = await response.blob()
       if (signal.aborted || !ctx) return
       blobUrl = view.URL.createObjectURL(blob)
@@ -74,9 +74,12 @@ export function createDownload() {
       a.href = blobUrl
       const ext = MIME_EXT[blob.type] || ''
       a.download = 'image' + ext
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
+      try {
+        document.body.appendChild(a)
+        if (!signal.aborted && ctx) a.click()
+      } finally {
+        a.remove()
+      }
     } catch (error) {
       if (!signal.aborted && ctx) view.open?.(url, '_blank', 'noopener')
     } finally {
