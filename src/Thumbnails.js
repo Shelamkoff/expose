@@ -17,6 +17,9 @@ export class Thumbnails {
   /** @type {HTMLElement[]} */
   #thumbs = []
 
+  /** @type {import('./types').SlideData[]} */
+  #slides = []
+
   /** @type {number} */
   #activeIndex = -1
 
@@ -64,6 +67,17 @@ export class Thumbnails {
    */
   build(slides) {
     if (!Array.isArray(slides)) throw new TypeError('Thumbnails: slides must be an array')
+    const document = this.#el.ownerDocument
+    const focused = document.activeElement
+    const focusedIndex = this.#thumbs.indexOf(focused)
+    const focusedSlide = this.#slides[focusedIndex]
+    let nextFocus = focusedIndex >= 0 ? slides.indexOf(focusedSlide) : -1
+    // Keep an identical occurrence at its current position where possible.
+    // If the focused item was deleted, prefer the nearest surviving position.
+    if (focusedIndex >= 0 && (slides[focusedIndex] === focusedSlide || nextFocus < 0)) {
+      nextFocus = Math.min(focusedIndex, slides.length - 1)
+    }
+    this.#slides = [...slides]
     this.#listenerController?.abort()
     this.#listenerController = new (this.#el.ownerDocument?.defaultView?.AbortController ?? AbortController)()
     this.#track.replaceChildren()
@@ -74,6 +88,12 @@ export class Thumbnails {
       const thumb = this.#createThumb(slides[i], i)
       this.#thumbs.push(thumb)
       this.#track.appendChild(thumb)
+    }
+
+    // Removing the focused button ordinarily moves focus to the document
+    // body. Do not steal it if an application callback chose another target.
+    if (focusedIndex >= 0 && (document.activeElement === focused || document.activeElement === document.body)) {
+      this.#thumbs[nextFocus]?.focus({ preventScroll: true })
     }
   }
 
@@ -101,6 +121,7 @@ export class Thumbnails {
     this.#listenerController = null
     this.#track.replaceChildren()
     this.#thumbs = []
+    this.#slides = []
     this.#activeIndex = -1
   }
 

@@ -474,6 +474,23 @@ async function run() {
 
   await exerciseToolbarRegistrations(slides)
 
+  const { createThumbnails } = await import('../../src/plugins/index.js')
+  const thumbGallery = new Expose(slides, { animation: 'none', plugins: [createThumbnails()] })
+  try {
+    await thumbGallery.open(1)
+    const thumbs = () => document.querySelectorAll('.expose__thumb')
+    thumbs()[1].focus()
+    const appended = { src: pixel, alt: 'Appended image' }
+    thumbGallery.addSlide(appended)
+    assert(document.activeElement === thumbs()[1], 'append moved keyboard focus out of the thumbnail strip')
+    thumbGallery.removeSlide(0)
+    assert(document.activeElement === thumbs()[0], 'removing an earlier slide lost the focused thumbnail')
+    thumbGallery.setSlides([appended, slides[2], slides[1]])
+    assert(document.activeElement === thumbs()[2], 'reordering slides changed the focused thumbnail destination')
+    thumbGallery.removeSlide(2)
+    assert(document.activeElement === thumbs()[1], 'removing the focused slide did not focus the nearest thumbnail')
+  } finally { thumbGallery.destroy() }
+
   const dynamic = new Expose([slides[0]], { animation: 'none', toolbar: ['counter'] })
   await dynamic.open()
   assert(!document.querySelector('.expose__nav'), 'single-slide gallery rendered navigation')

@@ -1133,6 +1133,29 @@ test('captions and thumbnail selection follow navigation, replacement and reopen
   assert.equal(caption(), null)
 }))
 
+test('focused thumbnails follow their slide when the collection changes', async () => withDOM(async ({ document, button }) => {
+  const [first, focused, last, appended] = slides(4)
+  const gallery = new Expose([first, focused, last], { animation: 'none', plugins: [createThumbnails()] })
+  const thumbs = () => document.querySelectorAll('.expose__thumb')
+  const expectFocus = index => assert.equal(document.activeElement, thumbs()[index])
+  try {
+    await gallery.open()
+    thumbs()[1].focus()
+    await gallery.goTo(1)
+    gallery.addSlide(appended)
+    expectFocus(1)
+    gallery.removeSlide(0)
+    expectFocus(0)
+    gallery.setSlides([appended, last, focused])
+    expectFocus(2)
+    gallery.removeSlide(2)
+    expectFocus(1)
+    button.focus()
+    gallery.addSlide(first)
+    assert.equal(document.activeElement, button)
+  } finally { gallery.destroy() }
+}))
+
 test('built-in transitions keep the destination visible and remove temporary image tiles', async t => withDOM(async ({ document }) => {
   const { AnimationManager } = await import('../src/index.js')
   // Only the scheduling boundary is virtual. A frame advances time without
