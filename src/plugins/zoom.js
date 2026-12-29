@@ -22,6 +22,7 @@ export function createZoom(options = {}) {
   let unsubs = []
   /** @type {ZoomManager | null} */
   let zoomManager = null
+  let zoomTarget = null
 
   const min = options.min ?? 1
   const max = options.max ?? 4
@@ -37,17 +38,24 @@ export function createZoom(options = {}) {
   function attachZoom() {
     if (!zoomManager || !ctx) return
     const entry = ctx.getSlideElement()
-    if (!entry) return
     const slide = ctx.getSlide()
-    if (slide && ctx.resolveType(slide.src) === 'image') {
+    zoomTarget = null
+    if (entry && slide && isImage(slide) && entry.el.querySelector('.expose__image')) {
+      zoomTarget = entry.el
       zoomManager.attach(entry.el)
     } else {
       zoomManager.detach()
     }
   }
 
-  function zoomIn() { zoomManager?.zoomIn() }
-  function zoomOut() { zoomManager?.zoomOut() }
+  function canZoom() {
+    const slide = ctx?.getSlide()
+    return Boolean(ctx?.isOpen() && slide && isImage(slide)
+      && zoomTarget && zoomTarget === ctx.getSlideElement()?.el)
+  }
+
+  function zoomIn() { if (canZoom()) zoomManager?.zoomIn() }
+  function zoomOut() { if (canZoom()) zoomManager?.zoomOut() }
   function getScale() { return zoomManager?.getScale() ?? min }
 
   return {
@@ -82,6 +90,7 @@ export function createZoom(options = {}) {
         context.on('close', () => {
           zoomManager?.destroy()
           zoomManager = null
+          zoomTarget = null
         }),
       )
     },
@@ -91,6 +100,7 @@ export function createZoom(options = {}) {
       unsubs = []
       zoomManager?.destroy()
       zoomManager = null
+      zoomTarget = null
       ctx?.toolbar.remove('zoom-in')
       ctx?.toolbar.remove('zoom-out')
       ctx = null

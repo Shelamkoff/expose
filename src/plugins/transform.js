@@ -34,8 +34,13 @@ export function createTransform() {
     return state
   }
 
+  function canTransform() {
+    const slide = ctx?.getSlide()
+    return Boolean(ctx?.isOpen() && slide && isImage(slide) && ctx.getSlideElement()?.transformEl)
+  }
+
   function apply() {
-    if (!ctx) return
+    if (!canTransform()) return
     const entry = ctx.getSlideElement()
     if (!entry?.transformEl) return
     const t = getState(ctx.getIndex())
@@ -44,7 +49,7 @@ export function createTransform() {
   }
 
   function rotateCW() {
-    if (!ctx) return
+    if (!canTransform()) return
     const t = getState(ctx.getIndex())
     t.rotation += 90
     apply()
@@ -52,7 +57,7 @@ export function createTransform() {
   }
 
   function rotateCCW() {
-    if (!ctx) return
+    if (!canTransform()) return
     const t = getState(ctx.getIndex())
     t.rotation -= 90
     apply()
@@ -60,7 +65,7 @@ export function createTransform() {
   }
 
   function flipH() {
-    if (!ctx) return
+    if (!canTransform()) return
     const t = getState(ctx.getIndex())
     t.flipH = !t.flipH
     apply()
@@ -68,7 +73,7 @@ export function createTransform() {
   }
 
   function flipV() {
-    if (!ctx) return
+    if (!canTransform()) return
     const t = getState(ctx.getIndex())
     t.flipV = !t.flipV
     apply()

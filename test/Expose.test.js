@@ -1092,6 +1092,49 @@ test('rotation and flips follow each image and are cleared when replacing the ga
   assert.doesNotThrow(() => transform.rotateCW())
 }))
 
+test('image-only plugin commands affect images but not closed galleries or video slides', async () => withDOM(async ({ document }) => {
+  const { createTransform, createZoom } = await import('../src/plugins/index.js')
+  const transform = createTransform()
+  const zoom = createZoom()
+  const gallery = new Expose([{ src: '/photo.jpg' }, { src: { type: 'video', url: '/local.mp4' } }],
+    { animation: 'none', preload: 0, plugins: [transform, zoom] })
+  const events = []
+  for (const name of ['rotate', 'flip', 'zoom:change']) gallery.on(name, () => events.push(name))
+  const commands = () => {
+    transform.rotateCW()
+    transform.flipH()
+    zoom.zoomIn()
+  }
+  try {
+    commands()
+    assert.deepEqual(events, [])
+    await gallery.open(0)
+    commands()
+    assert.match(document.querySelector('.expose__slide-transform').style.transform, /rotate\(90deg\).*scaleX\(-1\)/)
+    assert.equal(zoom.getScale(), 1.5)
+    assert.deepEqual(events, ['rotate', 'flip', 'zoom:change'])
+    await gallery.goTo(1)
+    const surface = document.querySelectorAll('.expose__slide').find(el => el.style.display !== 'none')
+      .querySelector('.expose__slide-transform')
+    const original = surface.style.transform
+    events.length = 0
+    commands()
+    transform.rotateCCW()
+    transform.flipV()
+    zoom.zoomOut()
+    assert.equal(surface.style.transform, original)
+    assert.equal(zoom.getScale(), 1)
+    assert.deepEqual(events, [])
+    await gallery.close()
+    commands()
+    assert.deepEqual(events, [])
+    await gallery.open(0)
+    commands()
+    assert.equal(zoom.getScale(), 1.5)
+    assert.deepEqual(events, ['rotate', 'flip', 'zoom:change'])
+  } finally { gallery.destroy() }
+}))
+
 test('zoom respects its bounds and releases the current image on slide changes and close', async () => withDOM(async () => {
   const { createZoom } = await import('../src/plugins/zoom.js')
   const gallery = new Expose(slides(2), { preload: 0, animation: 'none' })
