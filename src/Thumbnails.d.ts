@@ -14,6 +14,6 @@ export class Thumbnails {
   constructor(callbacks: ThumbnailsCallbacks, options: ThumbnailsOptions)
   get element(): HTMLElement
   build(slides: SlideData[]): void
-  setActive(index: number): void
+  setActive(index: number, options?: { preserveFocus?: boolean }): void
   destroy(): void
 }

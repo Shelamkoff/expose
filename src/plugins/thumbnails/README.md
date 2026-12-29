@@ -10,3 +10,7 @@ Creates an accessible, auto-scrolling thumbnail strip. Explicit `slide.thumb`, i
 A strip resize keeps the previously visible active thumbnail in view (or the
 focused thumbnail when keyboard focus is inside the strip), without moving
 focus or overriding deliberate scrolling away from the active item.
+
+Rebuilding a strip also keeps its focused thumbnail visible, even when it is
+far away from the selected slide. Explicit slide navigation still reveals
+the active thumbnail.

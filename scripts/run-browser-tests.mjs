@@ -429,6 +429,116 @@ try {
   }
   console.log('Responsive thumbnail resize preserves active/focused visibility and deliberate manual scrolling')
 
+  const rebuildingThumbViewport = page.viewportSize()
+  await page.setViewportSize({ width: 340, height: 600 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  try {
+    for (const dir of ['ltr', 'rtl']) {
+      await page.evaluate(async dir => {
+        const { Expose, createThumbnails } = await import('/src/index.js')
+        const previousDir = document.documentElement.getAttribute('dir')
+        document.documentElement.dir = dir
+        const slide = index => ({ src: doc => {
+          const element = doc.createElement('span')
+          element.textContent = `Slide ${index + 1}`
+          return element
+        } })
+        const slides = Array.from({ length: 30 }, (_, index) => slide(index))
+        const gallery = new Expose(slides, { animation: 'none', loop: false, plugins: [createThumbnails()] })
+        window.rebuildingThumb = { gallery, slides, slide, previousDir }
+        await gallery.open(0)
+        document.querySelectorAll('.expose__thumb')[19].focus()
+      }, dir)
+      const read = () => page.evaluate(() => {
+        const strip = document.querySelector('.expose__thumbnails'), outer = strip.getBoundingClientRect()
+        const active = strip.querySelector('[aria-current=true]'), focus = document.activeElement
+        const visible = element => {
+          const box = element.getBoundingClientRect()
+          return box.left >= outer.left - 1 && box.right <= outer.right + 1
+        }
+        return { focused: focus.getAttribute('aria-label'), focusedThumb: focus.matches('.expose__thumb'),
+          focusVisible: visible(focus), activeVisible: visible(active), index: rebuildingThumb.gallery.getIndex() }
+      })
+      try {
+        await page.keyboard.press('Tab')
+        const initial = await read()
+        if (initial.focused !== 'Go to slide 21' || !initial.focusVisible || initial.activeVisible) {
+          throw new Error(`${dir}: distant native thumbnail focus fixture failed: ${JSON.stringify(initial)}`)
+        }
+        // The active item and the focused item cannot both fit. Collection
+        // changes must preserve the visible keyboard focus, not just its ID.
+        await page.evaluate(() => rebuildingThumb.gallery.addSlide(rebuildingThumb.slide(30)))
+        const appended = await read()
+        if (appended.focused !== 'Go to slide 21' || !appended.focusVisible || appended.index !== 0) {
+          throw new Error(`${dir}: append clipped the retained thumbnail focus: ${JSON.stringify(appended)}`)
+        }
+        await page.evaluate(() => rebuildingThumb.gallery.removeSlide(0))
+        const removedEarlier = await read()
+        if (removedEarlier.focused !== 'Go to slide 20' || !removedEarlier.focusVisible) {
+          throw new Error(`${dir}: earlier removal clipped the retained thumbnail focus: ${JSON.stringify(removedEarlier)}`)
+        }
+        await page.evaluate(() => {
+          const { gallery, slides } = rebuildingThumb
+          const current = gallery.getSlides().filter(slide => slide !== slides[20])
+          current.push(slides[20])
+          gallery.setSlides(current)
+        })
+        const reordered = await read()
+        if (reordered.focused !== 'Go to slide 30' || !reordered.focusVisible) {
+          throw new Error(`${dir}: reorder clipped the retained thumbnail focus: ${JSON.stringify(reordered)}`)
+        }
+        await page.evaluate(() => rebuildingThumb.gallery.removeSlide(29))
+        const deleted = await read()
+        if (deleted.focused !== 'Go to slide 29' || !deleted.focusVisible) {
+          throw new Error(`${dir}: deleting the focused slide clipped its replacement focus: ${JSON.stringify(deleted)}`)
+        }
+        // A caller-selected non-thumbnail control is not replaced or scrolled
+        // into the strip. Navigation still reveals the actual selected item.
+        await page.evaluate(async () => {
+          document.querySelector('.expose__toolbar-btn[aria-label="Close"]').focus()
+          await rebuildingThumb.gallery.goTo(16)
+          rebuildingThumb.gallery.addSlide(rebuildingThumb.slide(31))
+        })
+        const control = await read()
+        if (control.focused !== 'Close' || control.focusedThumb || !control.activeVisible || control.index !== 16) {
+          throw new Error(`${dir}: rebuild changed external focus or active navigation: ${JSON.stringify(control)}`)
+        }
+        // Normal motion may have an active-slide smooth scroll in flight.
+        // Rebuilding must reveal actual focus immediately rather than letting
+        // that prior animation hide the keyboard control afterward.
+        await page.emulateMedia({ reducedMotion: 'no-preference' })
+        await page.evaluate(async () => {
+          const { gallery, slide } = rebuildingThumb
+          await gallery.goTo(0)
+          document.querySelectorAll('.expose__thumb')[19].focus()
+          gallery.addSlide(slide(32))
+        })
+        const normalMotion = await read()
+        if (normalMotion.focused !== 'Go to slide 20' || !normalMotion.focusVisible) {
+          throw new Error(`${dir}: normal-motion rebuild clipped focus: ${JSON.stringify(normalMotion)}`)
+        }
+        await page.waitForTimeout(300)
+        const settledMotion = await read()
+        if (settledMotion.focused !== normalMotion.focused || !settledMotion.focusVisible) {
+          throw new Error(`${dir}: retired smooth scroll hid rebuilt focus: ${JSON.stringify(settledMotion)}`)
+        }
+        await page.emulateMedia({ reducedMotion: 'reduce' })
+      } finally {
+        await page.evaluate(() => {
+          const { gallery, previousDir } = rebuildingThumb
+          gallery.destroy()
+          if (previousDir === null) document.documentElement.removeAttribute('dir')
+          else document.documentElement.setAttribute('dir', previousDir)
+          delete window.rebuildingThumb
+        })
+      }
+    }
+  } finally {
+    if (rebuildingThumbViewport) await page.setViewportSize(rebuildingThumbViewport)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+  }
+  console.log('Focused thumbnail remains visible across append, removal and reorder in both directions')
+
   await page.evaluate(async () => {
     const { Expose } = await import('/src/index.js')
     const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADElEQVR42mNk+M/wHwAF/gL+Av7lWQAAAABJRU5ErkJggg=='

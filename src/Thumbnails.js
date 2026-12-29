@@ -126,8 +126,9 @@ export class Thumbnails {
   /**
    * Set the active thumbnail.
    * @param {number} index
+   * @param {{ preserveFocus?: boolean }} [options]
    */
-  setActive(index) {
+  setActive(index, { preserveFocus = false } = {}) {
     if (this.#activeIndex >= 0 && this.#activeIndex < this.#thumbs.length) {
       this.#thumbs[this.#activeIndex].classList.remove('expose__thumb--active')
       this.#thumbs[this.#activeIndex].removeAttribute('aria-current')
@@ -139,13 +140,18 @@ export class Thumbnails {
       this.#thumbs[index].classList.add('expose__thumb--active')
       this.#thumbs[index].setAttribute('aria-current', 'true')
       const thumb = this.#thumbs[index]
-      this.#scrollToThumb(thumb)
+      const focused = preserveFocus
+        ? this.#thumbs.find(item => item === this.#el.ownerDocument.activeElement)
+        : undefined
+      // A rebuilt strip must reveal the focused destination even if a
+      // different slide is selected. Explicit navigation keeps active reveal.
+      const target = focused ?? thumb
+      this.#scrollToThumb(target, !!focused)
       if (this.#thumbs[index] !== thumb || this.#activeIndex !== index) return
       this.#observeResize()
       this.#viewportWidth = this.#el.getBoundingClientRect().width
-      // A selected item has been explicitly asked to come into view. Scroll
-      // events subsequently track whether the user has moved away from it.
-      this.#activeVisible = true
+      // Scroll events subsequently track deliberate movement away from active.
+      this.#activeVisible = target === thumb || this.#isVisible(thumb)
     } else {
       this.#activeVisible = false
     }
@@ -243,8 +249,11 @@ export class Thumbnails {
     return inner.left >= outer.left - 1 && inner.right <= outer.right + 1
   }
 
-  /** @param {HTMLElement} thumb */
-  #scrollToThumb(thumb) {
+  /**
+   * @param {HTMLElement} thumb
+   * @param {boolean} instant
+   */
+  #scrollToThumb(thumb, instant = false) {
     const trackRect = this.#el.getBoundingClientRect()
     const thumbRect = thumb.getBoundingClientRect()
 
@@ -253,6 +262,6 @@ export class Thumbnails {
     const offset = thumbCenter - trackCenter
 
     const reduced = this.#el.ownerDocument.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    this.#el.scrollBy({ left: offset, behavior: reduced ? 'instant' : 'smooth' })
+    this.#el.scrollBy({ left: offset, behavior: instant || reduced ? 'instant' : 'smooth' })
   }
 }

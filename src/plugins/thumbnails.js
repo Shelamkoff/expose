@@ -55,9 +55,13 @@ export function createThumbnails(options = {}) {
         }),
 
         context.on('slides:change', () => {
-          if (thumbnails && ctx) {
-            thumbnails.build(ctx.getSlides())
-            thumbnails.setActive(ctx.getIndex())
+          const strip = thumbnails
+          const context = ctx
+          if (strip && context) {
+            strip.build(context.getSlides())
+            if (thumbnails === strip && ctx === context && context.isOpen()) {
+              strip.setActive(context.getIndex(), { preserveFocus: true })
+            }
           }
         }),
 
