@@ -867,6 +867,101 @@ try {
   }
   console.log('Custom positive tabindex order stays inside the gallery')
 
+  // Native details have a principal summary tab stop, and closed details
+  // can retain measurable boxes for descendants that cannot receive focus.
+  // Check real keyboard navigation, not synthetic keydown or DOM geometry.
+  for (const { kind, order } of [
+    { kind: 'open', order: ['summary', 'body', 'ordinary'] },
+    { kind: 'closed', order: ['summary', 'ordinary'] },
+    { kind: 'positive', order: ['positive', 'summary', 'body', 'ordinary'] },
+    { kind: 'scope-positive', order: ['positive', 'summary', 'body', 'ordinary'] },
+    { kind: 'closed-positive', order: ['positive', 'summary', 'ordinary'] },
+    { kind: 'nested', order: ['summary', 'inner-summary', 'ordinary'] },
+    { kind: 'negative', order: ['body', 'ordinary'] },
+    { kind: 'explicit', order: ['summary', 'body', 'secondary', 'ordinary'] },
+    { kind: 'implicit', order: ['details', 'ordinary'] },
+  ]) {
+    await page.evaluate(async kind => {
+      const { Expose } = await import('/src/index.js')
+      const origin = document.querySelector('#focus-origin')
+      origin.focus()
+      const hostControl = document.createElement('button')
+      hostControl.id = 'details-tab-host'
+      hostControl.tabIndex = 1
+      hostControl.textContent = 'Outside the details gallery'
+      document.body.append(hostControl)
+      const src = doc => {
+        const container = doc.createElement('article')
+        const make = (tag, id, label, tabIndex) => {
+          const node = doc.createElement(tag)
+          node.id = 'details-tab-' + id
+          if (label) node.textContent = label
+          if (tabIndex !== undefined) node.tabIndex = tabIndex
+          return node
+        }
+        const details = make('details', 'details')
+        details.open = !['closed', 'closed-positive', 'implicit'].includes(kind)
+        const summary = make('summary', 'summary', 'Summary', kind === 'negative' ? -1 : kind === 'scope-positive' ? 3 : undefined)
+        const body = make('button', 'body', 'Details action',
+          ['closed-positive', 'scope-positive'].includes(kind) ? 1 : undefined)
+        if (kind !== 'implicit') details.append(summary)
+        if (kind === 'nested') {
+          const inner = make('details', 'inner')
+          inner.append(make('summary', 'inner-summary', 'Nested summary'),
+            make('button', 'hidden', 'Hidden positive action', 1))
+          details.append(inner)
+        } else details.append(body)
+        if (kind === 'negative' || kind === 'explicit') {
+          details.append(make('summary', 'secondary', 'Secondary summary', kind === 'explicit' ? 0 : undefined))
+        }
+        if (['positive', 'closed-positive', 'scope-positive'].includes(kind)) {
+          container.append(make('button', 'positive', 'Visible positive action', 2))
+        }
+        container.append(details, make('button', 'ordinary', 'Ordinary action'))
+        return container
+      }
+      window.detailsTabGallery = new Expose([{ src }], { animation: 'none', navigation: false })
+      await window.detailsTabGallery.open()
+    }, kind)
+    try {
+      const expectCycle = async expected => {
+        await page.locator('.expose').focus()
+        const controls = [...expected.map(id => page.locator('#details-tab-' + id)),
+          page.getByRole('button', { name: 'Close', exact: true })]
+        for (const [key, sequence] of [
+          ['Tab', [...controls, ...controls, controls[0]]],
+          ['Shift+Tab', controls.toReversed()],
+        ]) {
+          for (const target of sequence) {
+            await page.keyboard.press(key)
+            if (!await target.evaluate(el => el.ownerDocument.activeElement === el)) {
+              throw new Error(`details ${kind}: ${key} skipped ${target}; active=${await page.evaluate(() => document.activeElement?.id || document.activeElement?.getAttribute('aria-label'))}`)
+            }
+          }
+        }
+      }
+      await expectCycle(order)
+      if (kind === 'closed-positive') {
+        // Expanding and collapsing the disclosure changes the native tab
+        // sequence without rebuilding or reopening the containing slide.
+        await page.locator('#details-tab-summary').focus()
+        await page.keyboard.press('Space')
+        if (!await page.locator('#details-tab-details').evaluate(el => el.open)) throw new Error('Summary did not open details')
+        await expectCycle(['positive', 'summary', 'body', 'ordinary'])
+        await page.locator('#details-tab-summary').focus()
+        await page.keyboard.press('Space')
+        if (await page.locator('#details-tab-details').evaluate(el => el.open)) throw new Error('Summary did not close details')
+        await expectCycle(order)
+      }
+    } finally {
+      await page.evaluate(() => { window.detailsTabGallery.destroy(); document.querySelector('#details-tab-host')?.remove() })
+    }
+    if (!await page.locator('#focus-origin').evaluate(el => el.matches(':focus'))) {
+      throw new Error('Details gallery did not restore host focus')
+    }
+  }
+  console.log('Native details tab order preserves visible disclosure and excludes collapsed descendants')
+
   const beforeThumbnailViewport = page.viewportSize()
   await page.setViewportSize({ width: 400, height: 500 })
   await page.emulateMedia({ reducedMotion: 'reduce' })

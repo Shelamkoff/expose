@@ -28,6 +28,37 @@ function isHtmlElement(element) {
   return typeof Constructor === 'function' && element instanceof Constructor
 }
 
+// The first direct summary is the native disclosure; other summary elements
+// are ordinary content unless the application explicitly makes them tabbable.
+function firstDetailsSummary(details) {
+  if (details?.tagName !== 'DETAILS') return null
+  return [...details.children].find(child => child.tagName === 'SUMMARY') ?? null
+}
+
+function hiddenByClosedDetails(element) {
+  // A collapsed details can still report measurable layout for its hidden
+  // descendants. Only the principal summary subtree remains focusable.
+  for (let child = element, parent = child.parentElement; parent; child = parent, parent = parent.parentElement) {
+    if (parent.tagName === 'DETAILS' && !parent.open && firstDetailsSummary(parent) !== child) return true
+  }
+  return false
+}
+
+function hasPositiveDetailsOwner(element) {
+  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+    if (parent.tagName === 'DETAILS' && parent.tabIndex > 0) return true
+  }
+  return false
+}
+
+// A default-positioned details has its own native focus navigation scope.
+// Keep the existing outer ordering for an explicitly positive scope owner;
+// its interaction with the modal's positive segment is a separate policy.
+function isOuterPositive(element) {
+  return element.tabIndex > 0
+    && (!element.parentElement?.closest('details') || hasPositiveDetailsOwner(element))
+}
+
 function focusPath(document) {
   const path = []
   for (let active = document.activeElement; active; active = active.shadowRoot?.activeElement) {
@@ -1026,7 +1057,7 @@ export class Expose {
     ordinaryGuard.addEventListener('focus', () => {
       if (this.#enteringOrdinary || lastItem(modalState(document).instances) !== this) return
       const focusable = this.#focusableElements()
-      const last = lastItem(focusable.filter(element => element.tabIndex > 0))
+      const last = lastItem(focusable.filter(isOuterPositive))
       if (!last) ordinaryGuard.tabIndex = -1
       ;(last ?? lastItem(focusable) ?? this.#overlay).focus({ preventScroll: true })
     }, { signal })
@@ -1097,7 +1128,7 @@ export class Expose {
       const focusable = this.#focusableElements()
       // Backwards navigation from the first ordinary tab stop enters the
       // positive-tabindex segment before wrapping to the final control.
-      const last = lastItem(focusable.filter(element => element.tabIndex > 0)) ?? lastItem(focusable)
+      const last = lastItem(focusable.filter(isOuterPositive)) ?? lastItem(focusable)
       ;(last ?? this.#overlay).focus({ preventScroll: true })
     }, { signal })
     signal.addEventListener('abort', () => guard.remove(), { once: true })
@@ -1222,25 +1253,28 @@ export class Expose {
   #focusableElements() {
     const document = this.#document
     return [...this.#overlay.querySelectorAll(
-      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"])',
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"])',
     )].filter(element => {
       if (element === this.#ordinaryGuard || !isHtmlElement(element) || element.getClientRects().length === 0) return false
       if (element.hasAttribute('tabindex') && element.tabIndex < 0) return false
-      if (element.matches(':disabled') || element.closest('[inert]')) return false
+      if (element.tagName === 'SUMMARY' && !element.hasAttribute('tabindex')
+        && (firstDetailsSummary(element.parentElement) !== element || hasPositiveDetailsOwner(element))) return false
+      if (element.matches(':disabled') || element.closest('[inert]') || hiddenByClosedDetails(element)) return false
       // offsetParent is null for *visible* position:fixed controls. Check
       // actual visibility rather than relying on that DOM property.
       const style = document.defaultView?.getComputedStyle(element) ?? globalThis.getComputedStyle(element)
       return style.visibility === 'visible'
     }).sort((a, b) => {
-      const positiveA = a.tabIndex > 0
-      const positiveB = b.tabIndex > 0
+      const positiveA = isOuterPositive(a)
+      const positiveB = isOuterPositive(b)
       if (positiveA && positiveB) return a.tabIndex - b.tabIndex
       if (positiveA !== positiveB) return positiveA ? -1 : 1
       return 0 // Stable DOM order for equal or ordinary tab indices.
     })
   }
 
-  // The host query cannot see tabbable children of a shadow root or frame.
+  // Let the browser traverse nested native focus scopes (including a
+  // details disclosure and its locally ordered children).
   // When one precedes the first ordinary control, let the browser navigate
   // back through that content. The focus guard handles the outer boundary.
   #canWrapBefore(first) {
@@ -1248,6 +1282,8 @@ export class Expose {
     for (const element of this.#slideContainer.querySelectorAll('*')) {
       if (element === first) return true
       if (element.shadowRoot || element.matches('iframe, video[controls], audio[controls]')) return false
+      if (element.tagName === 'DETAILS' && element.tabIndex <= 0 && !hasPositiveDetailsOwner(element)
+        && !hiddenByClosedDetails(element) && element.getClientRects().length) return false
     }
     return false
   }
@@ -1257,7 +1293,7 @@ export class Expose {
     if (!this.#overlay) return
     const document = this.#document
     const focusable = this.#focusableElements()
-    const positive = focusable.filter(element => element.tabIndex > 0)
+    const positive = focusable.filter(isOuterPositive)
     if (this.#ordinaryGuard) this.#ordinaryGuard.tabIndex = positive.length ? 0 : -1
     if (focusable.length === 0) {
       event.preventDefault()
