@@ -19,6 +19,8 @@ export interface VideoSource {
 export interface IFrameSource {
   url: string
   type?: 'iframe'
+  /** Accessible title for the embedded document. */
+  title?: string
   allow?: string
   sandbox?: string
 }

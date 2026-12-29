@@ -926,6 +926,23 @@ test('an explicit empty iframe sandbox is enforced instead of omitted', async ()
   } finally { gallery.destroy() }
 }))
 
+test('iframe slides have descriptive titles with a nonempty fallback', async () => withDOM(async ({ document }) => {
+  const sources = [
+    { src: { type: 'iframe', url: '/one.html', title: '  Map of the route  ' }, alt: 'Alternate' },
+    { src: { type: 'iframe', url: '/two.html', title: ' ' }, alt: 'Floor plan' },
+    { src: { type: 'iframe', url: '/three.html' }, caption: 'Contact form' },
+    { src: { type: 'iframe', url: '/four.html' }, alt: ' ' },
+  ]
+  const gallery = new Expose(sources, { animation: 'none', preload: 0 })
+  try {
+    await gallery.open()
+    for (const [index, title] of ['Map of the route', 'Floor plan', 'Contact form', 'Embedded content'].entries()) {
+      if (index) await gallery.goTo(index)
+      assert.equal(document.querySelector('iframe').attributes.get('title'), title)
+    }
+  } finally { gallery.destroy() }
+}))
+
 test('empty replacement still closes when a change listener adds a slide', async () => withDOM(async ({ document }) => {
   const gallery = new Expose(slides(2), { animation: 'none', preload: 0 })
   gallery.on('slides:change', ({ slides: current }) => {

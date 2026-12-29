@@ -135,12 +135,15 @@ const videoSlide = {
 const iframeSlide = {
   src: {
     type: 'iframe',
+    title: 'Interactive map',
     url: 'https://example.com/embed',
     allow: 'fullscreen',
     sandbox: 'allow-scripts allow-same-origin',
   },
 }
 ```
+
+Use a descriptive `src.title` for iframe slides. If it is absent or blank, the renderer uses the first nonblank `slide.alt`, `slide.caption`, or the fallback "Embedded content".
 
 ### Custom renderer
 

@@ -131,12 +131,15 @@ const videoSlide = {
 const iframeSlide = {
   src: {
     type: 'iframe',
+    title: 'Интерактивная карта',
     url: 'https://example.com/embed',
     allow: 'fullscreen',
     sandbox: 'allow-scripts allow-same-origin',
   },
 }
 ```
+
+Укажите описательный `src.title` для iframe. Если он не задан или пуст, используется первое непустое значение `slide.alt`, `slide.caption` или резервный текст "Embedded content".
 
 ### Пользовательский рендеринг
 

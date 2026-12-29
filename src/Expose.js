@@ -151,7 +151,7 @@ function validateSlide(slide) {
     if (source.type !== undefined && !['image', 'video', 'iframe'].includes(source.type)) {
       throw new TypeError('Expose: unsupported slide source type')
     }
-    for (const field of ['srcset', 'sizes', 'poster', 'allow', 'sandbox']) {
+    for (const field of ['srcset', 'sizes', 'poster', 'allow', 'sandbox', 'title']) {
       if (source[field] !== undefined && typeof source[field] !== 'string') {
         throw new TypeError(`Expose: source ${field} must be a string`)
       }

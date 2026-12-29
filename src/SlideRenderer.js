@@ -135,6 +135,8 @@ export class SlideRenderer {
 
     const iframe = this.document.createElement('iframe')
     iframe.className = 'expose__iframe'
+    const title = typeof src === 'object' && src !== null ? src.title?.trim() : ''
+    iframe.setAttribute('title', title || slide.alt?.trim() || slide.caption?.trim() || 'Embedded content')
     // Never load preloaded embeds until their slide becomes active.
     iframe.dataset.exposeSrc = url
     iframe.dataset.exposeActive = 'false'

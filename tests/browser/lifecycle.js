@@ -623,12 +623,13 @@ async function run() {
   bounded.destroy()
 
   const deferred = new Expose([
-    { src: { type: 'iframe', url: '/styles/expose.css' } },
+    { src: { type: 'iframe', url: '/styles/expose.css', title: 'Style preview' } },
     slides[0],
   ], { animation: 'none', preload: 1 })
   await deferred.open(1)
   const iframe = document.querySelector('.expose__iframe')
   assert(iframe?.src === 'about:blank', 'preloaded iframe was navigated before activation')
+  assert(iframe.title === 'Style preview', 'preloaded iframe lost its accessible title')
   await deferred.goTo(0)
   assert(iframe.src.includes('/styles/expose.css'), 'selected iframe was not activated')
   await deferred.goTo(1)
