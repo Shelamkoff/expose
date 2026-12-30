@@ -170,10 +170,15 @@ export class SlideRenderer {
     let cleanup
     try {
       const result = slide.src(this.document)
-      if (result && typeof result.then === 'function') {
-        // The renderer contract is synchronous. Observe rejections from a
-        // returned Promise rather than leaking unhandledRejection events.
-        void Promise.resolve(result).catch(() => {})
+      const then = result?.then
+      if (typeof then === 'function') {
+        // Reject async renderers synchronously, but observe the captured
+        // callback once, with its receiver, without propagating a discarded
+        // fulfillment value or re-reading a getter-backed then.
+        void Promise.resolve().then(() => {
+          try { Reflect.apply(then, result, [() => {}, () => {}]) }
+          catch { /* the unsupported async renderer is already reported */ }
+        })
         throw new TypeError('Render function must return synchronously, not a Promise')
       }
 

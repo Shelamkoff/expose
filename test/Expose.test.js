@@ -912,6 +912,62 @@ test('a rejected asynchronous custom renderer is safely observed', async () => w
   }
 }))
 
+for (const mode of ['fulfilled Promise value', 'getter-backed thenable']) {
+  test(`an unsupported async custom renderer observes ${mode} once without propagating it`, async () => withDOM(async ({ document, button }) => {
+    const errors = []
+    const previousError = console.error
+    console.error = (...args) => errors.push(args)
+    let reads = 0
+    let calls = 0
+    let receiver
+    const thenable = {
+      get then() {
+        reads++
+        if (reads !== 1) return undefined
+        return function (_resolve, reject) {
+          calls++
+          receiver = this
+          reject(new Error('async renderer rejected'))
+        }
+      },
+    }
+    const value = {
+      get then() {
+        if (++reads === 1) return undefined
+        throw new Error('ignored renderer fulfillment was re-inspected')
+      },
+    }
+    const gallery = new Expose([
+      { src: () => mode === 'fulfilled Promise value' ? Promise.resolve(value) : thenable },
+      { src: () => {
+        const element = document.createElement('article')
+        element.textContent = 'Available slide'
+        return element
+      } },
+    ], { animation: 'none', preload: 0 })
+    try {
+      await gallery.open()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(reads, 1)
+      if (mode === 'getter-backed thenable') {
+        assert.equal(calls, 1)
+        assert.equal(receiver, thenable)
+      }
+      assert.equal(document.querySelector('.expose__slide-content').textContent, 'Render error')
+      assert.equal(errors.length, 1)
+      assert.match(errors[0][1].message, /must return synchronously/)
+      await gallery.next()
+      assert.equal(gallery.getIndex(), 1)
+      assert.equal(document.querySelector('article').textContent, 'Available slide')
+      await gallery.close()
+      assert.equal(document.activeElement, button)
+    } finally {
+      gallery.destroy()
+      console.error = previousError
+    }
+  }))
+}
+
 test('evicting a custom slide that destroys its gallery releases resources exactly once', async () => withDOM(async ({ document }) => {
   let gallery
   let cleanupCount = 0
