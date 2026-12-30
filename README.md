@@ -225,6 +225,8 @@ Rendered slides are windowed to at most `2 * preload + 1` entries (or the total 
 | `autoplay:start` / `autoplay:stop` | no payload |
 | `destroy` | no payload |
 
+Both gallery and plugin `on()` / `once()` handlers are invoked without a receiver. Bind application methods that require `this` before registration and keep the same bound function for `off()`, which compares handler identity.
+
 ## Document ownership
 
 Use `new Expose(slides, { ownerDocument: iframe.contentDocument })` to mount the gallery inside a same-origin iframe. Modal stacking, keyboard input, scroll locking, focus restoration, and built-in plugin DOM belong to that document. Load the stylesheet in that document as well. A custom slide renderer receives the owning document as its first argument.

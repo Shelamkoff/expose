@@ -55,6 +55,44 @@ test('a rejected async install is observed even if it destroys the gallery', asy
   await new Promise(resolve => setImmediate(resolve))
 })
 
+test('public and plugin event listeners receive no receiver and explicit bindings keep their owner', () => {
+  const gallery = new Expose([])
+  const seen = []
+  const owner = {
+    calls: 0,
+    handle(value) { this.calls += value },
+  }
+  const bound = owner.handle.bind(owner)
+  let context
+  try {
+    gallery.on('custom:receiver', function (value) { seen.push(['gallery', this, value]) })
+    gallery.once('custom:receiver', function (value) { seen.push(['gallery once', this, value]) })
+    gallery.on('custom:receiver', bound)
+    gallery.use({
+      name: 'receiver-contract',
+      install(ctx) {
+        context = ctx
+        ctx.on('custom:receiver', function (value) { seen.push(['plugin', this, value]) })
+        ctx.once('custom:receiver', function (value) { seen.push(['plugin once', this, value]) })
+        ctx.on('custom:receiver', bound)
+      },
+    })
+    context.emit('custom:receiver', 2)
+    gallery.off('custom:receiver', owner.handle)
+    context.emit('custom:receiver', 3)
+    gallery.off('custom:receiver', bound)
+    context.emit('custom:receiver', 5)
+    assert.deepEqual(seen, [
+      ['gallery', undefined, 2], ['gallery once', undefined, 2],
+      ['plugin', undefined, 2], ['plugin once', undefined, 2],
+      ['gallery', undefined, 3], ['plugin', undefined, 3],
+      ['gallery', undefined, 5], ['plugin', undefined, 5],
+    ])
+    // The host and plugin registrations are independently owned.
+    assert.equal(owner.calls, 15)
+  } finally { gallery.destroy() }
+})
+
 test('plugin context preserves variadic custom events and deeply protects options', () => {
   const toolbarItem = { name: 'host', icon: 'H', onClick() {} }
   const gallery = new Expose([], { toolbar: [toolbarItem] })

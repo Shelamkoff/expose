@@ -82,10 +82,10 @@ export type ToolbarItem = 'counter' | ToolbarButtonConfig
 
 export interface PluginContext {
   // Events
-  on<K extends ExposeEventName>(event: K, handler: (...args: ExposeEventMap[K]) => void): () => void
-  on(event: string, handler: (...args: any[]) => void): () => void
-  once<K extends ExposeEventName>(event: K, handler: (...args: ExposeEventMap[K]) => void): () => void
-  once(event: string, handler: (...args: any[]) => void): () => void
+  on<K extends ExposeEventName>(event: K, handler: (this: undefined, ...args: ExposeEventMap[K]) => void): () => void
+  on(event: string, handler: (this: undefined, ...args: any[]) => void): () => void
+  once<K extends ExposeEventName>(event: K, handler: (this: undefined, ...args: ExposeEventMap[K]) => void): () => void
+  once(event: string, handler: (this: undefined, ...args: any[]) => void): () => void
   emit<K extends ExposeEventName>(event: K, ...args: ExposeEventMap[K]): void
   emit(event: string, ...args: any[]): void
 
