@@ -156,6 +156,103 @@ for (const loggerMode of ['throw', 'reject']) {
   }
 }
 
+test('toolbar observes a getter-backed thenable with one lookup and its actual receiver', async () => {
+  const previousDocument = globalThis.document
+  const previousError = console.error
+  const errors = []
+  const failure = new Error('one-read action rejection')
+  let reads = 0
+  let calls = 0
+  let continued = 0
+  const result = {
+    get then() {
+      if (++reads !== 1) return undefined
+      return function (_resolve, reject) {
+        assert.equal(this, result)
+        calls++
+        reject(failure)
+      }
+    },
+  }
+  globalThis.document = { createElement: tag => new FakeElement(tag) }
+  console.error = (...args) => errors.push(args)
+  const toolbar = new Toolbar({ toolbar: [] }, { close() {} })
+  try {
+    toolbar.addButton({ name: 'one-read', icon: '<svg></svg>', onClick: () => result })
+    toolbar.addButton({ name: 'continue', icon: '<svg></svg>', onClick() { continued++ } })
+    toolbar.element.children[0].click()
+    toolbar.element.children[1].click()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(reads, 1)
+    assert.equal(calls, 1)
+    assert.equal(continued, 1)
+    assert.deepEqual(errors, [['Expose: toolbar action "one-read" failed', failure]])
+  } finally {
+    toolbar.destroy()
+    console.error = previousError
+    globalThis.document = previousDocument
+  }
+})
+
+test('toolbar ignores the fulfilled value of an action promise without re-assimilating it', async () => {
+  const previousDocument = globalThis.document
+  const previousError = console.error
+  const errors = []
+  let reads = 0
+  const value = {
+    get then() {
+      if (++reads !== 1) throw new Error('ignored value was re-assimilated')
+      return undefined
+    },
+  }
+  // Promise resolution reads the non-thenable value once. A toolbar that
+  // ignores the value must never read the getter on that fulfillment again.
+  const result = Promise.resolve(value)
+  globalThis.document = { createElement: tag => new FakeElement(tag) }
+  console.error = (...args) => errors.push(args)
+  const toolbar = new Toolbar({ toolbar: [] }, { close() {} })
+  try {
+    toolbar.addButton({ name: 'fulfilled', icon: '<svg></svg>', onClick: () => result })
+    toolbar.element.children[0].click()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(reads, 1)
+    assert.deepEqual(errors, [])
+  } finally {
+    toolbar.destroy()
+    console.error = previousError
+    globalThis.document = previousDocument
+  }
+})
+
+test('toolbar accepts ordinary ignored action returns and reports a throwing then getter once', async () => {
+  const previousDocument = globalThis.document
+  const previousError = console.error
+  const errors = []
+  let ordinaryReads = 0
+  let throwingReads = 0
+  const failure = new Error('then getter failure')
+  const ordinary = { get then() { ordinaryReads++; return undefined } }
+  const throwing = { get then() { throwingReads++; throw failure } }
+  const values = [undefined, null, false, 1, 'text', ordinary, throwing]
+  globalThis.document = { createElement: tag => new FakeElement(tag) }
+  console.error = (...args) => errors.push(args)
+  const toolbar = new Toolbar({ toolbar: [] }, { close() {} })
+  try {
+    for (const [index, value] of values.entries()) {
+      toolbar.addButton({ name: String(index), icon: '<svg></svg>', onClick: () => value })
+      toolbar.element.children[index].click()
+    }
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(ordinaryReads, 1)
+    assert.equal(throwingReads, 1)
+    assert.deepEqual(errors, [['Expose: toolbar action "6" failed', failure]])
+  } finally {
+    toolbar.destroy()
+    console.error = previousError
+    globalThis.document = previousDocument
+  }
+})
+
 test('toolbar built-ins and element factories work without string HTML sinks', () => {
   const previousDocument = globalThis.document
   const create = tag => {

@@ -148,8 +148,10 @@ export class Toolbar {
           if (controller.signal.aborted) return
         }
         const result = config.onClick()
-        if (result && typeof result.then === 'function') {
-          Promise.resolve(result).catch(reportError)
+        if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
+          // Let native promise resolution read then once, and discard fulfillment
+          // values rather than propagating them into another promise.
+          void Promise.resolve(result).then(() => {}, reportError)
         }
       } catch (error) {
         reportError(error)
