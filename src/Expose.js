@@ -434,8 +434,16 @@ export class Expose {
     ownedPluginInstances.add(plugin)
     try {
       const installed = plugin.install(context)
-      const asyncInstall = installed && typeof installed.then === 'function'
-      if (asyncInstall) void Promise.resolve(installed).catch(() => {})
+      const then = installed?.then
+      const asyncInstall = typeof then === 'function'
+      if (asyncInstall) {
+        // Observe an unsupported async result once, after synchronous
+        // rollback, without propagating or re-assimilating its fulfillment.
+        void Promise.resolve().then(() => {
+          try { Reflect.apply(then, installed, [() => {}, () => {}]) }
+          catch { /* the async installation is already rejected */ }
+        })
+      }
       // An installer can synchronously destroy/open its owner. Do not publish
       // a plugin into a gallery that is no longer eligible for installation.
       if (this.#destroyed || this.#isOpen) {

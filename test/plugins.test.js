@@ -217,6 +217,67 @@ test('asynchronous plugin installation is rejected rather than silently detached
   } finally { gallery.destroy() }
 })
 
+for (const mode of ['fulfilled Promise value', 'getter-backed thenable']) {
+  test(`unsupported async install observes ${mode} once without propagating it`, async () => {
+    const gallery = new Expose([])
+    let reads = 0
+    let calls = 0
+    let receiver
+    let destroyed = 0
+    let retiredContext
+    let inactiveWhenObserved = false
+    let healthy = false
+    const thenable = {
+      get then() {
+        reads++
+        if (reads !== 1) return undefined
+        return function (_resolve, reject) {
+          calls++
+          receiver = this
+          try { retiredContext.on('open', () => {}) } catch (error) {
+            inactiveWhenObserved = /inactive/.test(error.message)
+          }
+          reject(new Error('async install rejected'))
+        }
+      },
+    }
+    const value = {
+      get then() {
+        if (++reads === 1) return undefined
+        throw new Error('ignored installation fulfillment was re-inspected')
+      },
+    }
+    const plugin = {
+      name: 'async-return',
+      install(context) {
+        context.on('open', () => {})
+        context.toolbar.add({ name: 'owned-action', icon: 'x', onClick() {} })
+        if (healthy) return
+        retiredContext = context
+        return mode === 'fulfilled Promise value' ? Promise.resolve(value) : thenable
+      },
+      destroy() { destroyed++ },
+    }
+    try {
+      assert.throws(() => gallery.use(plugin), /install\(\) must be synchronous/)
+      assert.equal(gallery.getPlugin(plugin.name), undefined)
+      assert.equal(destroyed, 1)
+      assert.throws(() => retiredContext.on('open', () => {}), /inactive/)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(reads, 1)
+      if (mode === 'getter-backed thenable') {
+        assert.equal(calls, 1)
+        assert.equal(receiver, thenable)
+        assert.equal(inactiveWhenObserved, true)
+      }
+      healthy = true
+      assert.equal(gallery.use(plugin), gallery)
+      assert.equal(gallery.getPlugin(plugin.name), plugin)
+    } finally { gallery.destroy() }
+    assert.equal(destroyed, 2)
+  })
+}
+
 test('autoplay stops immediately when slides are reduced to one', () => {
   const listeners = new Map()
   const state = { count: 3, index: 0, open: true }
