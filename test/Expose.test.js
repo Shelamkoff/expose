@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { runInNewContext } from 'node:vm'
 import { Expose } from '../src/Expose.js'
 import { createAutoplay } from '../src/plugins/autoplay.js'
 import { createFullscreen, createCaptions, createThumbnails } from '../src/plugins/index.js'
@@ -966,6 +967,55 @@ for (const mode of ['fulfilled Promise value', 'getter-backed thenable']) {
       console.error = previousError
     }
   }))
+}
+
+for (const stage of ['selected', 'preloaded']) {
+  for (const mode of ['throw', 'reject', 'foreign-reject', 'thenable', 'fulfilled', 'foreign-fulfilled']) {
+    test(`renderer fallback survives ${mode} logger for a ${stage} slide`, async t => withDOM(async ({ document, button }) => {
+      const failure = new Error('renderer unavailable')
+      const logFailure = new Error('logger unavailable')
+      let calls = 0
+      let reads = 0
+      const value = { get then() { reads++; return undefined } }
+      const logger = t.mock.method(console, 'error', () => {
+        if (mode === 'throw') throw logFailure
+        if (mode === 'reject') return Promise.reject(logFailure)
+        if (mode === 'foreign-reject') return runInNewContext('Promise.reject(error)', { error: logFailure })
+        if (mode === 'thenable') return { then(_resolve, reject) { calls++; reject(logFailure) } }
+        if (mode === 'foreign-fulfilled') return runInNewContext('Promise.resolve(value)', { value })
+        return Promise.resolve(value)
+      })
+      let cleanups = 0
+      const broken = { src: () => { throw failure } }
+      const healthy = { src: () => {
+        const element = document.createElement('article')
+        element.textContent = 'Available slide'
+        return { element, destroy() { cleanups++ } }
+      } }
+      const gallery = new Expose(stage === 'selected' ? [broken, healthy] : [healthy, broken], {
+        animation: 'none', preload: 1, loop: false,
+      })
+      try {
+        await gallery.open()
+        await new Promise(resolve => setImmediate(resolve))
+        assert.equal(gallery.isOpen(), true)
+        assert.deepEqual(logger.mock.calls.map(call => call.arguments), [['Expose: render function failed', failure]])
+        const selectedContent = () => document.querySelectorAll('.expose__slide')
+          .find(slide => slide.style.display !== 'none')?.querySelector('.expose__slide-content')
+        assert.equal(selectedContent().textContent, stage === 'selected' ? 'Render error' : '')
+        await gallery.next()
+        assert.equal(gallery.getIndex(), 1)
+        if (stage === 'preloaded') assert.equal(selectedContent().textContent, 'Render error')
+        else assert.equal(selectedContent().querySelector('article').textContent, 'Available slide')
+        if (mode === 'thenable') assert.equal(calls, 1)
+        if (mode.endsWith('fulfilled')) assert.equal(reads, 1)
+        await gallery.close()
+        assert.equal(document.activeElement, button)
+        assert.equal(cleanups, 1)
+        assert.equal(document.querySelector('.expose'), null)
+      } finally { gallery.destroy() }
+    }))
+  }
 }
 
 test('evicting a custom slide that destroys its gallery releases resources exactly once', async () => withDOM(async ({ document }) => {

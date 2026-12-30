@@ -2,6 +2,23 @@ import { resolveType, extractUrl, safeImageSrcset, safeMediaUrl } from './utils.
 
 const ownedCustomElements = new WeakSet()
 
+function reportRenderFailure(error) {
+  try {
+    const result = console.error('Expose: render function failed', error)
+    if (result === undefined) return
+    const ignore = () => {}
+    try {
+      // Observe a native Promise in any realm without forwarding an ignored
+      // fulfillment value. Ordinary thenables use native assimilation.
+      Promise.prototype.then.call(result, ignore, ignore)
+    } catch {
+      void Promise.resolve(result).then(ignore, ignore)
+    }
+  } catch {
+    // A host logger must not interrupt the render fallback.
+  }
+}
+
 /**
  * Creates DOM elements for each slide type.
  * Handles image/video/iframe/render sources.
@@ -225,7 +242,7 @@ export class SlideRenderer {
       el.appendChild(child)
     } catch (e) {
       el.textContent = 'Render error'
-      console.error('Expose: render function failed', e)
+      reportRenderFailure(e)
     }
 
     return { element: el, cleanup }
