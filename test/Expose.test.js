@@ -199,6 +199,19 @@ test('removing a preloaded slide does not resurrect it when its cleanup appends 
   } finally { gallery.destroy() }
 }))
 
+test('Ogg video URLs open as videos without an explicit media type', async () => withDOM(async ({ document }) => {
+  const url = '/media/Clip.OGV?download=1#t=2'
+  const gallery = new Expose([{ src: url }], { animation: 'none' })
+  try {
+    await gallery.open()
+    const video = document.querySelector('video')
+    assert.ok(video, 'the .ogv video path should select the native video renderer')
+    assert.equal(video.src, url)
+    assert.equal(video.controls, true)
+    assert.equal(document.querySelector('img'), null)
+  } finally { gallery.destroy() }
+}))
+
 test('removing neighboring slides does not resume a manually paused autoplay video', async () => withDOM(async ({ document }) => {
   const [before, after] = slides(2)
   const selected = { src: { type: 'video', url: '/local.mp4', autoplay: true } }

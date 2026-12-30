@@ -46,7 +46,7 @@ export function detectType(url, document = globalThis.document) {
     const host = parsed.hostname.toLowerCase()
 
     if (/\.(jpe?g|png|webp|gif|svg|avif|bmp|ico)$/.test(pathname)) return 'image'
-    if (/\.(mp4|webm|ogg|mov|m4v)$/.test(pathname)) return 'video'
+    if (/\.(mp4|webm|ogg|ogv|mov|m4v)$/.test(pathname)) return 'video'
     if (/\.(html?)$/.test(pathname)) return 'iframe'
 
     // Known embed/iframe hosts
