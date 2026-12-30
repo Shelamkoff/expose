@@ -1356,7 +1356,10 @@ export class Expose {
   #canWrapBefore(first) {
     if (!this.#slideContainer.contains(first)) return false
     for (const element of this.#slideContainer.querySelectorAll('*')) {
-      if (element === first) return true
+      // An unchecked radio can be first in the DOM but not the native
+      // Tab stop. Enter through the guard and let the browser select the
+      // proper member (including when selection or form ownership changes).
+      if (element === first) return !(element.tagName === 'INPUT' && element.type === 'radio' && element.name)
       if (element.shadowRoot || element.matches('iframe, video[controls], audio[controls]')) return false
       if (element.tagName === 'DETAILS' && element.tabIndex <= 0 && !hasPositiveDetailsOwner(element)
         && !hiddenByClosedDetails(element) && element.getClientRects().length) return false

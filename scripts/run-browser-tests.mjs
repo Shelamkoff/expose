@@ -82,6 +82,36 @@ try {
   }
   console.log('Browser lifecycle passed:', result)
 
+  // The checked member, not the first DOM node, is the native Tab stop
+  // of a named radio group after the gallery's positive-tabindex segment.
+  for (const checked of ['second', 'first', 'none']) {
+    await page.evaluate(async checked => {
+      const { Expose } = await import('/src/index.js')
+      const src = document => {
+        const form = document.createElement('form')
+        form.innerHTML = '<button type="button" tabindex="1">Before choices</button>' +
+          '<input type="radio" name="choice" value="first"><input type="radio" name="choice" value="second">'
+        for (const input of form.querySelectorAll('input')) input.checked = input.value === checked
+        return form
+      }
+      window.radioTabGallery = new Expose([{ src }], { animation: 'none', navigation: false })
+      await window.radioTabGallery.open()
+    }, checked)
+    try {
+      const before = page.getByRole('button', { name: 'Before choices' })
+      const expected = page.locator('.expose input[value="' + (checked === 'second' ? 'second' : 'first') + '"]')
+      const close = page.getByRole('button', { name: 'Close', exact: true })
+      await before.focus()
+      for (const [key, target] of [['Tab', expected], ['Shift+Tab', before], ['Tab', expected], ['Tab', close]]) {
+        await page.keyboard.press(key)
+        if (!await target.evaluate(el => el.ownerDocument.activeElement === el)) {
+          throw new Error('Named radio group with ' + checked + ' selected: ' + key + ' missed ' + target)
+        }
+      }
+    } finally { await page.evaluate(() => window.radioTabGallery.destroy()) }
+  }
+  console.log('Native named radio groups preserve selected, unselected, and reverse Tab navigation')
+
   // Failed custom enter animations must not leave the open dialog off-screen
   // or clipped, even when their logical lifecycle and slide index advance.
   await page.evaluate(async () => {
