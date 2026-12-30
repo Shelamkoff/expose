@@ -19,6 +19,7 @@ export class Toolbar {
 
   /** @type {HTMLElement | null} */
   #counterSuffix = null
+  #counterSuffixFormat = ''
 
   /** @type {number} */
   #lastIndex = -1
@@ -203,7 +204,7 @@ export class Toolbar {
     }
 
     const prefix = format.slice(0, currentPosition).replaceAll('{total}', String(total))
-    const suffix = format.slice(currentPosition + currentMarker.length).replaceAll('{total}', String(total))
+    this.#counterSuffixFormat = format.slice(currentPosition + currentMarker.length).replaceAll('{total}', String(total))
 
     // First render — build structure
     if (this.#lastIndex === -1) {
@@ -217,7 +218,7 @@ export class Toolbar {
       this.#counterNum.textContent = String(num)
 
       this.#counterSuffix = (this.#el.ownerDocument ?? globalThis.document).createElement('span')
-      this.#counterSuffix.textContent = suffix
+      this.#syncCounterSuffix()
 
       this.#counterEl.appendChild(this.#counterPrefix)
       this.#counterEl.appendChild(this.#counterNum)
@@ -232,9 +233,7 @@ export class Toolbar {
     if (this.#counterPrefix) {
       this.#counterPrefix.textContent = prefix
     }
-    if (this.#counterSuffix) {
-      this.#counterSuffix.textContent = suffix
-    }
+    this.#syncCounterSuffix()
 
     const view = this.#el.ownerDocument?.defaultView ?? globalThis
     if (view.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
@@ -244,6 +243,7 @@ export class Toolbar {
       this.#lastIndex = current
       if (this.#counterNum) {
         this.#counterNum.textContent = String(num)
+        this.#syncCounterSuffix()
         this.#counterNum.style.transition = 'none'
         this.#counterNum.style.transform = ''
         this.#counterNum.style.opacity = ''
@@ -276,6 +276,7 @@ export class Toolbar {
       // Swap number, position at entry
       el.style.transition = 'none'
       el.textContent = String(num)
+      this.#syncCounterSuffix()
       el.style.transform = 'translateY(100%)'
 
       // Force reflow, then phase 2: roll in
@@ -284,6 +285,12 @@ export class Toolbar {
       el.style.transform = ''
       el.style.opacity = ''
     }, dur)
+  }
+
+  #syncCounterSuffix() {
+    if (this.#counterSuffix && this.#counterNum) {
+      this.#counterSuffix.textContent = this.#counterSuffixFormat.replaceAll('{current}', this.#counterNum.textContent)
+    }
   }
 
   /**

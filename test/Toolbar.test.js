@@ -220,3 +220,23 @@ for (const stage of ['callback', 'factory']) {
     } finally { toolbar.destroy(); globalThis.document = previousDocument }
   })
 }
+
+test('repeated counter placeholders stay synchronized during a roll and a total change', () => {
+  let finishRoll
+  const previousDocument = globalThis.document
+  globalThis.document = {
+    createElement: tag => new FakeElement(tag),
+    defaultView: { setTimeout(callback) { finishRoll = callback; return 1 }, clearTimeout() {} },
+  }
+  const toolbar = new Toolbar({ toolbar: ['counter'], counterFormat: '{current}/{total} (slide {current} of {total})' }, { close() {} })
+  const text = () => toolbar.element.children[0].children.map(node => node.textContent).join('')
+  try {
+    toolbar.updateCounter(0, 3)
+    assert.equal(text(), '1/3 (slide 1 of 3)')
+    toolbar.updateCounter(1, 3)
+    toolbar.updateCounter(1, 4)
+    assert.equal(text(), '1/4 (slide 1 of 4)')
+    finishRoll()
+    assert.equal(text(), '2/4 (slide 2 of 4)')
+  } finally { toolbar.destroy(); globalThis.document = previousDocument }
+})

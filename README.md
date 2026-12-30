@@ -177,7 +177,7 @@ A plain string is classified from its URL extension; use an explicit source obje
 | `preload` | `number` | `1` | Number of neighboring slides retained on each side; slides outside this window are disposed. |
 | `startIndex` | `number` | `0` | Initial index used when `open()` receives no index. |
 | `toolbar` | `ToolbarItem[]` | `[]` | `'counter'` and custom button definitions. |
-| `counterFormat` | `string` | `'{current} / {total}'` | Counter template. |
+| `counterFormat` | `string` | `'{current} / {total}'` | Counter template. All occurrences of `{current}` and `{total}` are replaced; only the first current number rolls. |
 | `plugins` | `ExposePlugin[]` | `[]` | Plugins installed during construction. |
 
 Invalid option and slide shapes throw synchronously during construction or mutation. The counter rolls upward for every change, including the loop from the last slide to the first.
