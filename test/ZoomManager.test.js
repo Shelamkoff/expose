@@ -407,3 +407,98 @@ test('host-consumed pinch inputs do not enter or update the accepted pair, but c
     assert.equal(container.captures.size, 0)
   } finally { manager.destroy() }
 })
+
+test('settling the current parent transform clamps pan and rebases a held pointer', () => {
+  const container = new FakeContainer()
+  container.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 500 })
+  container.image.offsetWidth = 640
+  container.image.offsetHeight = 320
+  let matrix = 'none', running = false
+  const wrapper = {
+    ownerDocument: { defaultView: { getComputedStyle: () => ({ transform: matrix }) } },
+    getAnimations: () => running ? [{ transitionProperty: 'transform', playState: 'running' }] : [],
+  }
+  container.querySelector = selector => selector === '.expose__slide-transform' ? wrapper : container.image
+  const events = []
+  const manager = new ZoomManager({ emit: (...args) => events.push(args) },
+    { zoomMin: 1, zoomMax: 4, zoomStep: 2 })
+  const translation = () => container.image.style.transform.match(/translate3d\(([^,]+)px, ([^,]+)px, 0\)/).slice(1).map(Number)
+  try {
+    manager.attach(container)
+    manager.zoomIn()
+    container.dispatch('pointerdown', { clientX: 400, clientY: 200 })
+    container.dispatch('pointermove', { clientX: 400, clientY: 380 })
+    assert.deepEqual(translation(), [0, 180])
+    matrix = 'matrix(0, 1, -1, 0, 0, 0)'
+    container.dispatch('transitionend', { target: container.image, propertyName: 'transform' })
+    container.dispatch('transitionend', { target: wrapper, propertyName: 'opacity' })
+    assert.deepEqual(translation(), [0, 180], 'unrelated transitions do not alter the pan')
+    running = true
+    container.dispatch('transitioncancel', { target: wrapper, propertyName: 'transform' })
+    assert.deepEqual(translation(), [0, 180], 'a canceled transform with a running successor must not clamp against transient geometry')
+    running = false
+    container.dispatch('transitionend', { target: wrapper, propertyName: 'transform' })
+    assert.deepEqual(translation(), [0, 80])
+    assert.equal(manager.getScale(), 3)
+    assert.equal(events.length, 1)
+    assert.ok(container.captures.has(1), 'the active pointer stays captured')
+    container.dispatch('pointermove', { clientX: 420, clientY: 380 })
+    assert.deepEqual(translation(), [0, 60], 'the next accepted movement continues from the clamped position')
+    container.dispatch('transitioncancel', { target: wrapper, propertyName: 'transform' })
+    assert.deepEqual(translation(), [0, 60], 'a valid current pan is not reset when a transition is canceled')
+    matrix = 'none'
+    container.dispatch('transitioncancel', { target: wrapper, propertyName: 'transform' })
+    container.dispatch('pointermove', { clientX: 420, clientY: 500 })
+    assert.deepEqual(translation(), [0, 180])
+    matrix = 'matrix(0, -1, 1, 0, 0, 0)'
+    container.dispatch('transitioncancel', { target: wrapper, propertyName: 'transform' })
+    assert.deepEqual(translation(), [0, 80], 'a canceled transition with settled geometry still clamps')
+    assert.equal(events.length, 1)
+    container.dispatch('pointerup', { clientX: 420, clientY: 500 })
+  } finally { manager.destroy() }
+  assert.equal(container.handlers.size, 0)
+  assert.equal(container.captures.size, 0)
+})
+
+test('built-in transform notifications reconcile attached zoom without changing its scale', async () => {
+  const { createZoom } = await import('../src/plugins/zoom.js')
+  const container = new FakeContainer()
+  container.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 500 })
+  container.image.offsetWidth = 640
+  container.image.offsetHeight = 320
+  let matrix = 'none'
+  const wrapper = { ownerDocument: { defaultView: { getComputedStyle: () => ({ transform: matrix }) } } }
+  container.querySelector = selector => selector === '.expose__slide-transform' ? wrapper : container.image
+  const events = [], handlers = new Map()
+  const zoom = createZoom({ min: 1, max: 4, step: 2 })
+  const slide = { src: 'synthetic.png' }
+  const context = {
+    toolbar: { add() {}, remove() {} },
+    on(name, callback) { handlers.set(name, callback); return () => handlers.delete(name) },
+    emit(...args) { events.push(args) }, gestures: { setSwipeBlocked() {} },
+    getSlide: () => slide, getSlideElement: () => ({ el: container }),
+    resolveType: () => 'image', isOpen: () => true,
+  }
+  const translation = () => container.image.style.transform.match(/translate3d\(([^,]+)px, ([^,]+)px, 0\)/).slice(1).map(Number)
+  try {
+    zoom.install(context)
+    handlers.get('open')()
+    zoom.zoomIn()
+    container.dispatch('pointerdown', { clientX: 400, clientY: 200 })
+    container.dispatch('pointermove', { clientX: 400, clientY: 380 })
+    container.dispatch('pointerup', { clientX: 400, clientY: 380 })
+    assert.deepEqual(translation(), [0, 180])
+    matrix = 'matrix(0, -1, 1, 0, 0, 0)'
+    handlers.get('rotate')?.({ rotation: -90 })
+    assert.deepEqual(translation(), [0, 80])
+    matrix = 'matrix(0, 1, 1, 0, 0, 0)'
+    handlers.get('flip')?.({ flipH: true, flipV: false })
+    assert.deepEqual(translation(), [0, 80])
+    assert.equal(zoom.getScale(), 3)
+    assert.equal(events.length, 1)
+    handlers.get('close')()
+    assert.equal(container.handlers.size, 0)
+    assert.equal(zoom.getScale(), 1)
+  } finally { zoom.destroy() }
+  assert.equal(handlers.size, 0)
+})

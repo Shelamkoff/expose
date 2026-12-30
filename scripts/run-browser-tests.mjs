@@ -863,6 +863,119 @@ try {
     console.log('Responsive zoom pan stayed visible after shrinking and growing in six native cases')
   } finally { await resizePage.close() }
 
+  // Rotating a panned, magnified rectangle changes the valid local pan
+  // bounds even though neither its layout size nor the viewport resizes.
+  const rotationPage = await newFixturePage(browser, { viewport: { width: 800, height: 500 } })
+  const rotationUrl = `http://${host}:${port}/__expose_zoom_rotation__`
+  await rotationPage.route(rotationUrl, route => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+    <link rel="stylesheet" href="/styles/expose.css">
+    <script type="importmap">{"imports":{"@shelamkoff/event-bus":"/node_modules/@shelamkoff/event-bus/dist/index.js"}}</script>` }))
+  const rotationErrors = []
+  rotationPage.on('pageerror', error => rotationErrors.push(error.message))
+  let rotationCases = 0
+  try {
+    await rotationPage.goto(rotationUrl)
+    const settle = () => rotationPage.evaluate(async () => {
+      const image = document.querySelector('.expose__image')
+      const wrapper = image.closest('.expose__slide-transform')
+      void getComputedStyle(wrapper).transform
+      await Promise.all(wrapper.getAnimations().map(animation => animation.finished.catch(() => {})))
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      await Promise.all(image.getAnimations().map(animation => animation.finished.catch(() => {})))
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    })
+    const read = () => rotationPage.evaluate(() => {
+      const image = document.querySelector('.expose__image')
+      const slide = image.closest('.expose__slide'), b = image.getBoundingClientRect(), r = slide.getBoundingClientRect()
+      const matrix = new DOMMatrix(getComputedStyle(image).transform)
+      return { x: matrix.e, y: matrix.f, scale: rotationFixture.zoom.getScale(), index: rotationFixture.gallery.getIndex(),
+        events: rotationFixture.events,
+        gaps: [Math.max(0, b.left - r.left), Math.max(0, r.right - b.right),
+          Math.max(0, b.top - r.top), Math.max(0, r.bottom - b.bottom)],
+        width: image.offsetWidth, height: image.offsetHeight }
+    })
+    const cases = [
+      { action: 'rotate-cw', pan: 180, expected: 80 },
+      { action: 'rotate-ccw', pan: 180, expected: 80 },
+      { action: 'rotate-cw', pan: 40, expected: 40 },
+      { action: 'rotate-cw', pan: 0, expected: 0 },
+      { action: 'flip-h', pan: 180, expected: 180 },
+      { action: 'flip-v', pan: 180, expected: 180 },
+      { action: 'rotate-cw', pan: 180, expected: 80, held: true },
+    ]
+    for (const entry of ['/src/index.js', '/dist/src/index.js']) {
+      for (const motion of ['reduce', 'no-preference']) {
+        await rotationPage.emulateMedia({ reducedMotion: motion })
+        for (const transformFirst of [true, false]) for (const scenario of cases) {
+          await rotationPage.evaluate(async ({ entry, transformFirst }) => {
+            const { Expose, createZoom, createTransform } = await import(entry)
+            const canvas = document.createElement('canvas')
+            canvas.width = 1000; canvas.height = 500
+            const context = canvas.getContext('2d')
+            context.fillStyle = '#d52b39'; context.fillRect(0, 0, 1000, 500)
+            const zoom = createZoom({ min: 1, max: 4, step: 1 }), transform = createTransform()
+            const gallery = new Expose([{ src: canvas.toDataURL(), alt: 'Synthetic rectangle' }], {
+              animation: 'none', plugins: transformFirst ? [transform, zoom] : [zoom, transform],
+            })
+            window.rotationFixture = { gallery, zoom, transform, events: 0 }
+            gallery.on('zoom:change', () => rotationFixture.events++)
+            await gallery.open(); await document.querySelector('.expose__image').decode()
+            zoom.zoomIn(); zoom.zoomIn()
+          }, { entry, transformFirst })
+          await settle()
+          try {
+            if (scenario.pan) {
+              await rotationPage.mouse.move(400, 200); await rotationPage.mouse.down()
+              await rotationPage.mouse.move(400, 200 + scenario.pan, { steps: 4 })
+              if (!scenario.held) await rotationPage.mouse.up()
+              await settle()
+            }
+            const before = await read()
+            if (before.width !== 640 || before.height !== 320 || Math.abs(before.x) > 1 ||
+                Math.abs(before.y - scenario.pan) > 1 || before.gaps.some(gap => gap > 1) ||
+                before.scale !== 3 || before.events !== 2) {
+              throw new Error(`Rotation pan fixture incorrect: ${JSON.stringify({ scenario, before })}`)
+            }
+            if (scenario.held) await rotationPage.evaluate(() => rotationFixture.transform.rotateCW())
+            else await rotationPage.locator(`[data-name="${scenario.action}"]`).click()
+            await settle()
+            const after = await read()
+            if (after.scale !== before.scale || after.events !== before.events || after.index !== before.index ||
+                Math.abs(after.x) > 1 || Math.abs(after.y - scenario.expected) > 1 || after.gaps.some(gap => gap > 1)) {
+              throw new Error(`Rotation left invalid pan: ${JSON.stringify({ entry, motion, transformFirst, scenario, before, after })}`)
+            }
+            if (scenario.held) {
+              await rotationPage.mouse.move(420, 380)
+              await settle()
+              const moved = await read()
+              if (Math.abs(moved.x) > 1 || Math.abs(moved.y - 60) > 1 || moved.events !== before.events) {
+                throw new Error(`Held pan was not rebased after rotation: ${JSON.stringify({ entry, motion, transformFirst, moved })}`)
+              }
+              await rotationPage.mouse.up()
+            }
+            const reopened = await rotationPage.evaluate(async () => {
+              const { gallery, zoom } = rotationFixture
+              const retired = document.querySelector('.expose__slide')
+              await gallery.close(); await gallery.open()
+              await document.querySelector('.expose__image').decode()
+              const matrix = new DOMMatrix(getComputedStyle(document.querySelector('.expose__image')).transform)
+              return { retired: !retired.isConnected, scale: zoom.getScale(), identity: matrix.isIdentity }
+            })
+            if (!reopened.retired || reopened.scale !== 1 || !reopened.identity) {
+              throw new Error(`Rotation zoom lifecycle failed: ${JSON.stringify(reopened)}`)
+            }
+            rotationCases++
+          } finally {
+            if (scenario.held) await rotationPage.mouse.up()
+            await rotationPage.evaluate(() => rotationFixture.gallery.destroy())
+          }
+        }
+      }
+    }
+    if (rotationErrors.length || rotationCases !== 56) throw new Error(`Rotation cases failed: ${rotationCases}; ${rotationErrors.join('; ')}`)
+    console.log('Rotated zoom clamps only invalid pan and rebases native held gestures in 56 source/dist cases')
+  } finally { await rotationPage.close() }
+
   // The actual selected media is activated once, even when a synchronous
   // slide:load handler replaces the collection during the original open().
   // The committed replacement's slide:change handler may pause its video.

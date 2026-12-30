@@ -14,6 +14,7 @@ export class ZoomManager {
   attach(container: HTMLElement): void
   detach(): void
   reset(): void
+  refreshTransformBounds(): void
   zoomIn(): void
   zoomOut(): void
   getScale(): number

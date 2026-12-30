@@ -87,6 +87,12 @@ export function createZoom(options = {}) {
           attachZoom()
         }),
 
+        // A quarter turn changes the available local pan bounds without
+        // changing either observed layout size. Reduced motion settles
+        // synchronously; normal motion is reconciled on the wrapper event.
+        context.on('rotate', () => zoomManager?.refreshTransformBounds()),
+        context.on('flip', () => zoomManager?.refreshTransformBounds()),
+
         context.on('close', () => {
           zoomManager?.destroy()
           zoomManager = null

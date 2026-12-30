@@ -71,6 +71,7 @@ export class ZoomManager {
   #onPointerMove
   #onPointerUp
   #onDoubleClick
+  #onTransformSettled
 
   /**
    * @param {{ emit(event: string, data?: any): void }} emitter
@@ -93,6 +94,11 @@ export class ZoomManager {
     this.#onPointerMove = (e) => this.#handlePointerMove(e)
     this.#onPointerUp = (e) => this.#handlePointerUp(e)
     this.#onDoubleClick = (e) => this.#handleDoubleClick(e)
+    this.#onTransformSettled = (e) => {
+      if (e.propertyName === 'transform' && e.target === this.#container?.querySelector('.expose__slide-transform')) {
+        this.refreshTransformBounds()
+      }
+    }
   }
 
   /**
@@ -113,6 +119,8 @@ export class ZoomManager {
     this.#container.addEventListener('pointercancel', this.#onPointerUp)
     this.#container.addEventListener('lostpointercapture', this.#onPointerUp)
     this.#container.addEventListener('dblclick', this.#onDoubleClick)
+    this.#container.addEventListener('transitionend', this.#onTransformSettled)
+    this.#container.addEventListener('transitioncancel', this.#onTransformSettled)
 
     this.#container.style.touchAction = 'none'
     this.#applyTransform()
@@ -134,6 +142,8 @@ export class ZoomManager {
     this.#container.removeEventListener('pointercancel', this.#onPointerUp)
     this.#container.removeEventListener('lostpointercapture', this.#onPointerUp)
     this.#container.removeEventListener('dblclick', this.#onDoubleClick)
+    this.#container.removeEventListener('transitionend', this.#onTransformSettled)
+    this.#container.removeEventListener('transitioncancel', this.#onTransformSettled)
 
     this.#container.style.touchAction = ''
     this.#container = null
@@ -152,6 +162,21 @@ export class ZoomManager {
     this.#pointers.clear()
     this.#applyTransform()
     this.#syncSwipeOwnership()
+  }
+
+  /** Reconcile pan after a built-in rotation or reflection settles. */
+  refreshTransformBounds() {
+    const container = this.#container, target = this.#target
+    if (!container || !target || container.isConnected === false || target.isConnected === false ||
+        target.offsetWidth <= 0 || target.offsetHeight <= 0) return
+    const inverse = this.#inverseParentTransform()
+    const wrapper = container.querySelector('.expose__slide-transform')
+    // A transform event may arrive at the start of a CSS transition, or
+    // while a newer transition replaces a canceled one. Do not clamp a
+    // valid pan against a transient matrix (especially a collapsing flip).
+    if (wrapper?.getAnimations?.().some(animation =>
+      animation.transitionProperty === 'transform' && animation.playState === 'running')) return
+    this.#reconcileTranslation(inverse)
   }
 
   /** Zoom in by one step. */
@@ -253,11 +278,7 @@ export class ZoomManager {
       // Hidden or not-yet-decoded content does not have usable pan bounds.
       if (!next.every(value => Number.isFinite(value) && value > 0) || next.every((value, i) => value === layout[i])) return
       layout = next
-      const x = this.#translateX, y = this.#translateY
-      this.#clampTranslation(this.#inverseParentTransform())
-      if (x !== this.#translateX || y !== this.#translateY) this.#applyTransform()
-      // Keep any live pan or pinch based on the newly clamped geometry.
-      if (this.#pointers.size) this.#rebaseGesture()
+      this.#reconcileTranslation(this.#inverseParentTransform())
     })
     this.#resizeObserver = observer
     try {
@@ -268,6 +289,14 @@ export class ZoomManager {
       observer.disconnect()
       throw error
     }
+  }
+
+  #reconcileTranslation(inverse) {
+    const x = this.#translateX, y = this.#translateY
+    this.#clampTranslation(inverse)
+    if (x !== this.#translateX || y !== this.#translateY) this.#applyTransform()
+    // Keep a live pan or pinch based on the newly clamped geometry.
+    if (this.#pointers.size) this.#rebaseGesture()
   }
 
   #clampTranslation(inverse) {
