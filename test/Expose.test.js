@@ -1708,6 +1708,55 @@ test('reused custom content restores its live focused control, or the dialog if 
   } finally { Element.prototype.remove = remove }
 }))
 
+
+test('reused open-shadow content restores the actual focused descendant without stealing newer focus', async () => withDOM(async ({ document, button: opener }) => {
+  const remove = Element.prototype.remove
+  let root
+  Element.prototype.remove = function () {
+    if (this.parentElement && this.contains(document.activeElement)) {
+      document.activeElement = document.body
+      if (root) root.activeElement = null
+    }
+    return remove.call(this)
+  }
+  try {
+    for (const action of ['retained', 'disabled', 'host']) {
+      const cached = document.createElement('section')
+      const host = document.createElement('div')
+      cached.appendChild(host)
+      const inner = document.createElement('input')
+      root = { host, activeElement: null }
+      host.shadowRoot = root
+      // Native document focus is retargeted to this non-focusable shadow host.
+      host.focus = () => {}
+      inner.getRootNode = () => root
+      Object.defineProperty(inner, 'isConnected', { get: () => host.isConnected })
+      inner.focus = () => {
+        if (!inner.disabled && inner.isConnected) {
+          document.activeElement = host
+          root.activeElement = inner
+        }
+      }
+      opener.focus()
+      const gallery = new Expose([{ src: () => cached }], { animation: 'none', preload: 0 })
+      try {
+        await gallery.open()
+        inner.focus()
+        assert.equal(document.activeElement, host)
+        assert.equal(root.activeElement, inner)
+        if (action === 'host') gallery.on('slide:load', () => opener.focus())
+        gallery.setSlides([{ src: () => { inner.disabled = action === 'disabled'; return cached } }])
+        assert.equal(inner.isConnected, true)
+        const expected = action === 'retained' ? host : action === 'disabled' ? document.querySelector('.expose') : opener
+        assert.equal(document.activeElement, expected, action)
+        assert.equal(root.activeElement, action === 'retained' ? inner : null, action)
+        await gallery.close()
+        assert.equal(document.activeElement, opener)
+      } finally { gallery.destroy() }
+    }
+  } finally { Element.prototype.remove = remove }
+}))
+
 for (const preload of [0, 1]) {
   test(`collection cleanup navigation publishes replacement before advancing (preload ${preload})`, async () => withDOM(async ({ document }) => {
     let gallery, continued, cleanups = 0

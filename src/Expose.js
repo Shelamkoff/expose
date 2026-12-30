@@ -1647,8 +1647,10 @@ export class Expose {
   }
 
   #focusedSlideControl(container = this.#slideContainer) {
-    const active = this.#document.activeElement
-    return active && container?.contains(active) ? active : null
+    // Document focus is retargeted at an open shadow host. Remember the
+    // actual control so reusing its custom content can restore that control.
+    const [active] = focusPath(this.#document)
+    return active && container && containsFocusTarget(container, active) ? active : null
   }
 
   #publishSlide(generation, collectionChanged, retiredFocus = null) {
@@ -1678,7 +1680,8 @@ export class Expose {
       }
       if (!isCurrent()) return
       if (focused) {
-        const retained = this.#slideElements.get(index)?.el.contains(focused)
+        const selected = this.#slideElements.get(index)?.el
+        const retained = selected && containsFocusTarget(selected, focused)
         if (!retained) this.#repairControlFocus(focused)
         else if (!this.#document.activeElement || this.#document.activeElement === this.#document.body) {
           // A released custom element may be reused by the new slide. Restore
@@ -1750,7 +1753,7 @@ export class Expose {
     // Avoid stealing focus from a newer modal or host focus handler.
     if (!focused || !this.#overlay || this.#closing || this.#destroyed || lastItem(modalState(document).instances) !== this) return
     const active = document.activeElement
-    if (active && active !== focused && active !== document.body) return
+    if (active && active !== focused && active !== document.body && !focusPath(document).includes(focused)) return
     ;(replacement?.isConnected ? replacement : this.#overlay).focus({ preventScroll: true })
   }
 

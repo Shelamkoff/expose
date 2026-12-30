@@ -1995,6 +1995,72 @@ try {
       } finally { gallery.destroy() }
     }
   })
+  await page.evaluate(async () => {
+    const { Expose } = await import('/src/index.js')
+    const deepestFocus = doc => {
+      let active = doc.activeElement
+      while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement
+      return active
+    }
+    for (const inFrame of [false, true]) {
+      let frame, doc = document
+      if (inFrame) {
+        frame = document.createElement('iframe')
+        frame.style.cssText = 'width:640px;height:420px;border:0'
+        frame.srcdoc = '<!doctype html><link rel="stylesheet" href="/styles/expose.css">'
+        const ready = new Promise(resolve => { frame.onload = resolve })
+        document.body.append(frame)
+        await ready
+        doc = frame.contentDocument
+      }
+      const opener = doc.body.appendChild(doc.createElement('button'))
+      opener.textContent = 'Shadow gallery opener'
+      try {
+        for (const depth of [1, 2]) for (const action of ['retained', 'disabled', 'host', 'newer-modal']) {
+          const cached = doc.createElement('section')
+          cached.style.cssText = 'padding:20px;display:block'
+          let container = cached
+          for (let i = 0; i < depth; i++) {
+            const host = container.appendChild(doc.createElement('div'))
+            container = host.attachShadow({ mode: 'open' })
+          }
+          const input = container.appendChild(doc.createElement('input'))
+          input.value = 'Retained draft'
+          opener.focus()
+          let destroyed = 0, upper, opening
+          const renderer = () => ({ element: cached, destroy() { destroyed++ } })
+          const gallery = new Expose([{ src: renderer }], { ownerDocument: doc, animation: 'none', preload: 0 })
+          try {
+            await gallery.open()
+            input.focus()
+            input.setSelectionRange(2, 5)
+            if (deepestFocus(doc) !== input) throw new Error('Could not focus native open-shadow input')
+            if (action === 'host') gallery.on('slide:load', () => opener.focus())
+            if (action === 'newer-modal') gallery.on('slide:load', () => {
+              upper = new Expose([{ src: owner => owner.createElement('button') }], { ownerDocument: doc, animation: 'none' })
+              opening = upper.open()
+            })
+            const descriptor = { src: () => { input.disabled = action === 'disabled'; return renderer() } }
+            gallery.setSlides([descriptor])
+            await opening
+            const overlays = doc.querySelectorAll('.expose')
+            const expected = action === 'retained' ? input : action === 'host' ? opener : overlays[overlays.length - 1]
+            if (deepestFocus(doc) !== expected || !input.isConnected || input.value !== 'Retained draft'
+              || input.selectionStart !== 2 || input.selectionEnd !== 5 || gallery.getSlide() !== descriptor
+              || destroyed !== 1) {
+              throw new Error(`Reused open-shadow control focus/ownership mismatch (${inFrame}, depth ${depth}, ${action})`)
+            }
+            await upper?.close()
+            await gallery.close()
+            if (doc.activeElement !== opener || destroyed !== 2 || doc.querySelector('.expose')) {
+              throw new Error('Reused shadow content did not restore opener focus and release exactly once')
+            }
+          } finally { upper?.destroy(); gallery.destroy() }
+        }
+      } finally { opener.remove(); frame?.remove() }
+    }
+  })
+  console.log('Reused open-shadow slide input retains deep focus, disabled fallback and newer ownership in both document realms')
   console.log('Retired custom slide controls retain modal focus through navigation, removal and replacement')
 
 
