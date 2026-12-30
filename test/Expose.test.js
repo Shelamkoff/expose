@@ -1553,6 +1553,49 @@ test('async cleanup diagnostics cannot leak a second rejection', async t => with
   } finally { gallery.destroy() }
 }))
 
+for (const target of ['slide', 'plugin']) {
+  for (const mode of ['throw', 'reject']) {
+    test(`lifecycle ignores the fulfilled logger value after a ${target} ${mode}`, async t => withDOM(async ({ document }) => {
+      const failure = new Error('ordinary teardown failed')
+      const reports = []
+      const cleaned = []
+      let reads = 0
+      const result = Promise.resolve({
+        get then() {
+          if (++reads !== 1) throw new Error('ignored lifecycle logger value was re-inspected')
+          return undefined
+        },
+      })
+      t.mock.method(console, 'error', (...args) => { reports.push(args); return result })
+      function fail() {
+        cleaned.push('failing')
+        if (mode === 'throw') throw failure
+        return Promise.reject(failure)
+      }
+      const gallery = new Expose([{
+        src: () => ({ element: document.createElement('article'), destroy: target === 'slide' ? fail : undefined }),
+      }, {
+        src: () => ({ element: document.createElement('article'), destroy: () => cleaned.push('healthy slide') }),
+      }], { animation: 'none', preload: 1 })
+      if (target === 'plugin') {
+        gallery.use({ name: 'healthy', install() {}, destroy: () => cleaned.push('healthy plugin') })
+        gallery.use({ name: 'failing', install() {}, destroy: fail })
+      }
+      try {
+        await gallery.open()
+        if (target === 'slide') await gallery.close()
+        else gallery.destroy()
+        await new Promise(resolve => setImmediate(resolve))
+        assert.equal(reads, 1)
+        assert.deepEqual(reports, [[target === 'slide' ? 'Expose: slide cleanup failed' : 'Expose: plugin "failing" failed to destroy', failure]])
+        assert.deepEqual(cleaned, target === 'slide' ? ['failing', 'healthy slide'] : ['failing', 'healthy plugin', 'healthy slide'])
+        assert.equal(gallery.isOpen(), false)
+        assert.equal(document.querySelector('.expose'), null)
+      } finally { gallery.destroy() }
+    }))
+  }
+}
+
 test('a fullscreen handoff cannot take fullscreen back from a newer owner', async () => withDOM(async ({ document }) => {
   const fullscreen = createFullscreen()
   const gallery = new Expose(slides(1), { animation: 'none', plugins: [fullscreen] })

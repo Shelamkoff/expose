@@ -106,7 +106,7 @@ function restoreInlineStyles(style, snapshot) {
 function reportError(report, error) {
   try {
     const result = report(error)
-    if (result !== undefined) void Promise.resolve(result).catch(() => {})
+    if (result !== undefined) void Promise.resolve(result).then(() => {}, () => {})
   } catch {
     // A host logger must not interrupt lifecycle recovery.
   }
