@@ -51,11 +51,20 @@ function hasPositiveDetailsOwner(element) {
   return false
 }
 
+function hasSlotOwner(element) {
+  // Assigned light-DOM subtrees are ordered within the slot's native
+  // navigation scope, even though querySelectorAll sees them in the document.
+  for (let node = element; node; node = node.parentElement) {
+    if (node.assignedSlot) return true
+  }
+  return false
+}
+
 // A default-positioned details has its own native focus navigation scope.
 // Keep the existing outer ordering for an explicitly positive scope owner;
 // its interaction with the modal's positive segment is a separate policy.
 function isOuterPositive(element) {
-  return element.tabIndex > 0
+  return element.tabIndex > 0 && !hasSlotOwner(element)
     && (!element.parentElement?.closest('details') || hasPositiveDetailsOwner(element))
 }
 

@@ -1780,6 +1780,113 @@ try {
   }
   console.log('Custom positive tabindex order stays inside the gallery')
 
+  // The browser orders assigned light-DOM controls in their slot's local
+  // focus navigation scope, not the document-wide positive tabindex segment.
+  // Compare the gallery's cycle with an actual unenhanced native component.
+  for (const kind of ['ordinary', 'positive', 'nested', 'wrapper-and-outer']) {
+    const baseline = await page.evaluate(async kind => {
+      const { Expose } = await import('/src/index.js')
+      const button = (id, index) => {
+        const element = document.createElement('button')
+        element.id = 'slot-tab-' + id
+        element.textContent = id
+        if (index !== undefined) element.tabIndex = index
+        return element
+      }
+      const make = () => {
+        const section = document.createElement('section')
+        const host = document.createElement('div')
+        const shadow = host.attachShadow({ mode: 'open' })
+        const slot = document.createElement('slot')
+        slot.name = 'items'
+        shadow.append(button('s1'), slot, button('s2'))
+        const light = button('l0')
+        light.slot = 'items'
+        const positive = button('l2', kind === 'ordinary' ? 0 : 2)
+        positive.slot = 'items'
+        host.append(light, positive)
+        if (kind === 'nested') {
+          const nested = document.createElement('div')
+          const nestedShadow = nested.attachShadow({ mode: 'open' })
+          const nestedSlot = document.createElement('slot')
+          nestedSlot.name = 'more'
+          nestedShadow.append(button('n1'), nestedSlot, button('n2'))
+          const nestedPositive = button('n3', 1)
+          nestedPositive.slot = 'more'
+          nested.append(nestedPositive)
+          nested.slot = 'items'
+          host.append(nested)
+        }
+        if (kind === 'wrapper-and-outer') {
+          const wrapper = document.createElement('div')
+          wrapper.slot = 'items'
+          wrapper.append(button('wrapped', 1))
+          host.append(wrapper)
+          section.append(button('out2', 2))
+        }
+        section.append(button('before'), host, button('after'))
+        if (kind === 'wrapper-and-outer') section.append(button('out1', 1))
+        return section
+      }
+      const origin = button('origin'), end = button('end'), content = make()
+      document.body.append(origin, content, end)
+      window.slotTabCase = { origin, content, end, make, Expose }
+      origin.focus()
+      return true
+    }, kind)
+    if (!baseline) throw new Error('Native slot fixture unavailable')
+    const focused = () => page.evaluate(() => {
+      let active = document.activeElement
+      while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement
+      return active?.id?.replace(/^slot-tab-/, '') || active?.getAttribute('aria-label')
+    })
+    const ordinary = []
+    try {
+      for (let i = 0; i < 16; i++) {
+        await page.keyboard.press('Tab')
+        const target = await focused()
+        if (target === 'end') break
+        ordinary.push(target)
+      }
+      if (ordinary[0] !== 'before' || ordinary.at(-1) !== 'after') {
+        throw new Error('Native slot control did not expose deterministic local order: ' + JSON.stringify({ kind, ordinary }))
+      }
+      for (const target of ordinary.slice().reverse()) {
+        await page.keyboard.press('Shift+Tab')
+        if (await focused() !== target) throw new Error('Native slot reverse sequence changed: ' + kind)
+      }
+      await page.evaluate(async () => {
+        const s = window.slotTabCase
+        s.content.remove()
+        s.origin.focus()
+        s.gallery = new s.Expose([{ src: () => s.make() }], { animation: 'none', navigation: false })
+        await s.gallery.open()
+      })
+      const expected = [...(kind === 'wrapper-and-outer' ? ['out1', 'out2'] : []), ...ordinary, 'Close']
+      for (const target of [...expected, ...expected]) {
+        await page.keyboard.press('Tab')
+        if (await focused() !== target) {
+          throw new Error('Slotted tabindex ' + kind + ' forward skipped ' + target + '; got ' + await focused() + '; native=' + ordinary.join(','))
+        }
+      }
+      // The forward loop ends at Close; walk the same cycle backwards.
+      for (const target of [...expected.slice(0, -1).reverse(), 'Close', ...expected.slice(0, -1).reverse(), 'Close']) {
+        await page.keyboard.press('Shift+Tab')
+        if (await focused() !== target) throw new Error('Slotted tabindex ' + kind + ' reverse skipped ' + target + '; got ' + await focused())
+      }
+    } finally {
+      const returned = await page.evaluate(() => {
+        const s = window.slotTabCase
+        s.gallery?.destroy()
+        const restored = !s.gallery || document.activeElement === s.origin
+        s.origin.remove(); s.content.remove(); s.end.remove()
+        return restored
+      })
+      if (!returned) throw new Error('Slotted tabindex gallery did not restore opener focus')
+    }
+  }
+  console.log('Native slotted shadow focus scopes preserve local positive and outer positive Tab order')
+
   // Native details have a principal summary tab stop, and closed details
   // can retain measurable boxes for descendants that cannot receive focus.
   // Check real keyboard navigation, not synthetic keydown or DOM geometry.
