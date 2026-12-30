@@ -1350,6 +1350,22 @@ test('captions and thumbnail selection follow navigation, replacement and reopen
   assert.equal(caption(), null)
 }))
 
+test('thumbnail selection follows a replacement from an earlier slide change listener', async () => withDOM(async ({ document }) => {
+  const gallery = new Expose([{ src: '/first.jpg' }, { src: '/second.jpg' }], { animation: 'none' })
+  gallery.on('slide:change', ({ index }) => {
+    if (index === 1) gallery.setSlides([{ src: '/replacement.jpg' }])
+  })
+  gallery.use(createThumbnails())
+  try {
+    await gallery.open()
+    await gallery.goTo(1)
+    assert.equal(gallery.getIndex(), 0)
+    const buttons = document.querySelectorAll('.expose__thumb')
+    assert.equal(buttons.length, 1)
+    assert.equal(buttons[0].attributes.get('aria-current'), 'true')
+  } finally { gallery.destroy() }
+}))
+
 test('focused thumbnails follow their slide when the collection changes', async () => withDOM(async ({ document, button }) => {
   const [first, focused, last, appended] = slides(4)
   const gallery = new Expose([first, focused, last], { animation: 'none', plugins: [createThumbnails()] })

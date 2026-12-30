@@ -56,7 +56,9 @@ export function createThumbnails(options = {}) {
           }
         }),
 
-        context.on('slide:change', ({ index }) => {
+        context.on('slide:change', ({ index, slide }) => {
+          // An earlier listener can replace the collection and rebuild the strip.
+          if (index !== context.getIndex() || slide !== context.getSlide()) return
           thumbnails?.setActive(index)
         }),
 
