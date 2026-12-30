@@ -116,16 +116,19 @@ function reportSlideCleanup(error) {
   reportError(failure => console.error('Expose: slide cleanup failed', failure), error)
 }
 
+function observeTeardown(result, report) {
+  // Teardown is synchronous by contract, but observe erroneous Promise
+  // returns. Native resolution owns the then lookup; discard fulfillment.
+  if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
+    void Promise.resolve(result).then(() => {}, report)
+  }
+}
+
 function destroyPlugin(plugin, onError) {
   const reportFailure = error => reportError(onError, error)
 
   try {
-    const result = plugin.destroy?.()
-    // Teardown is synchronous by contract, but observe erroneous Promise
-    // returns so a rejecting extension cannot create unhandled rejections.
-    if (result && typeof result.then === 'function') {
-      void Promise.resolve(result).catch(reportFailure)
-    }
+    observeTeardown(plugin.destroy?.(), reportFailure)
   } catch (error) {
     reportFailure(error)
   }
@@ -1479,10 +1482,7 @@ export class Expose {
   #disposeSlideEntry(entry) {
     this.#activeMedia.delete(entry.el)
     try {
-      const pending = entry.cleanup?.()
-      if (pending && typeof pending.then === 'function') {
-        void Promise.resolve(pending).catch(reportSlideCleanup)
-      }
+      observeTeardown(entry.cleanup?.(), reportSlideCleanup)
     } catch (error) {
       reportSlideCleanup(error)
     } finally {

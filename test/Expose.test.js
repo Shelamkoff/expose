@@ -1596,6 +1596,59 @@ for (const target of ['slide', 'plugin']) {
   }
 }
 
+for (const target of ['slide', 'plugin']) {
+  for (const settlement of ['thenable rejection', 'thenable fulfillment', 'promise fulfillment']) {
+    test(`lifecycle observes ${target} teardown ${settlement} without duplicate lookup`, async t => withDOM(async ({ document }) => {
+      const failure = new Error('ordinary teardown rejection')
+      const reports = []
+      const cleaned = []
+      let reads = 0
+      let calls = 0
+      const result = settlement === 'promise fulfillment'
+        ? Promise.resolve({
+          get then() {
+            if (++reads !== 1) throw new Error('ignored teardown value was re-inspected')
+            return undefined
+          },
+        })
+        : {
+          get then() {
+            if (++reads !== 1) return undefined
+            return function (resolve, reject) {
+              assert.equal(this, result)
+              calls++
+              if (settlement === 'thenable rejection') reject(failure)
+              else resolve(42)
+            }
+          },
+        }
+      t.mock.method(console, 'error', (...args) => { reports.push(args) })
+      function cleanup() { cleaned.push('observed'); return result }
+      const gallery = new Expose([{
+        src: () => ({ element: document.createElement('article'), destroy: target === 'slide' ? cleanup : undefined }),
+      }, {
+        src: () => ({ element: document.createElement('article'), destroy: () => cleaned.push('healthy slide') }),
+      }], { animation: 'none', preload: 1 })
+      if (target === 'plugin') {
+        gallery.use({ name: 'healthy', install() {}, destroy: () => cleaned.push('healthy plugin') })
+        gallery.use({ name: 'observed', install() {}, destroy: cleanup })
+      }
+      try {
+        await gallery.open()
+        if (target === 'slide') await gallery.close()
+        else gallery.destroy()
+        await new Promise(resolve => setImmediate(resolve))
+        assert.equal(reads, 1)
+        assert.equal(calls, settlement === 'promise fulfillment' ? 0 : 1)
+        assert.deepEqual(reports, settlement === 'thenable rejection' ? [[target === 'slide' ? 'Expose: slide cleanup failed' : 'Expose: plugin "observed" failed to destroy', failure]] : [])
+        assert.deepEqual(cleaned, target === 'slide' ? ['observed', 'healthy slide'] : ['observed', 'healthy plugin', 'healthy slide'])
+        assert.equal(gallery.isOpen(), false)
+        assert.equal(document.querySelector('.expose'), null)
+      } finally { gallery.destroy() }
+    }))
+  }
+}
+
 test('a fullscreen handoff cannot take fullscreen back from a newer owner', async () => withDOM(async ({ document }) => {
   const fullscreen = createFullscreen()
   const gallery = new Expose(slides(1), { animation: 'none', plugins: [fullscreen] })
