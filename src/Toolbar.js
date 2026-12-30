@@ -137,7 +137,8 @@ export class Toolbar {
       const reportError = error => {
         try {
           const result = console.error(`Expose: toolbar action "${config.name}" failed`, error)
-          if (result !== undefined) void Promise.resolve(result).catch(() => {})
+          // Ignore either settlement without propagating the logger value.
+          if (result !== undefined) void Promise.resolve(result).then(() => {}, () => {})
         } catch {
           // A failing host logger must not leak an error from the action.
         }

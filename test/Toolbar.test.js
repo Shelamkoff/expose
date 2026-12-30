@@ -156,6 +156,51 @@ for (const loggerMode of ['throw', 'reject']) {
   }
 }
 
+for (const actionMode of ['throw', 'reject']) {
+  test(`toolbar ignores a fulfilled logger value after a ${actionMode} action`, async () => {
+    const previousDocument = globalThis.document
+    const previousError = console.error
+    const reported = []
+    const actionError = new Error('ordinary toolbar action failed')
+    let reads = 0
+    let continued = 0
+    const value = {
+      get then() {
+        if (++reads !== 1) throw new Error('ignored logger value was re-assimilated')
+        return undefined
+      },
+    }
+    const result = Promise.resolve(value)
+    globalThis.document = { createElement: tag => new FakeElement(tag) }
+    console.error = (...args) => {
+      reported.push(args)
+      return result
+    }
+    const toolbar = new Toolbar({ toolbar: [] }, { close() {} })
+    try {
+      toolbar.addButton({
+        name: 'failure',
+        icon: '<svg></svg>',
+        onClick() {
+          if (actionMode === 'throw') throw actionError
+          return Promise.reject(actionError)
+        },
+      })
+      toolbar.addButton({ name: 'continue', icon: '<svg></svg>', onClick() { continued++ } })
+      assert.doesNotThrow(() => toolbar.element.children[0].click())
+      toolbar.element.children[1].click()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(reads, 1)
+      assert.deepEqual(reported, [['Expose: toolbar action "failure" failed', actionError]])
+      assert.equal(continued, 1)
+    } finally {
+      toolbar.destroy()
+      console.error = previousError
+      globalThis.document = previousDocument
+    }
+  })
+}
+
 test('toolbar observes a getter-backed thenable with one lookup and its actual receiver', async () => {
   const previousDocument = globalThis.document
   const previousError = console.error
