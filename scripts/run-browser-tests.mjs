@@ -1499,13 +1499,48 @@ try {
           doc = frame.contentDocument
         }
         const view = doc.defaultView
+        // Keep a real owner-realm timer check, independent of how long the
+        // driver takes to read the result. A busy scheduler may finish late.
+        const nativeAutoplay = createAutoplay({ interval: 80 })
+        const localSlide = { src: d => d.createElement('span') }
+        const nativeGallery = new Expose([localSlide, localSlide],
+          { ownerDocument: doc, animation: 'none', loop: false, plugins: [nativeAutoplay] })
+        let watchdog
+        try {
+          await nativeGallery.open()
+          const stopped = new Promise((resolve, reject) => {
+            nativeGallery.once('autoplay:stop', resolve)
+            watchdog = view.setTimeout(() => reject(new Error('Native autoplay did not finish')), 15000)
+          })
+          const started = view.performance.now()
+          nativeAutoplay.start()
+          await stopped
+          if (nativeGallery.getIndex() !== 1 || nativeAutoplay.isActive() || view.performance.now() - started < 78) {
+            throw new Error('Native autoplay stopped early or on the wrong slide')
+          }
+        } finally { view.clearTimeout(watchdog); nativeGallery.destroy() }
         const nativeMatchMedia = view.matchMedia
-        const nativeTimeout = view.setTimeout
-        const scheduled = []
+        // Drive only the autoplay clock. Native media-query events and CSS
+        // rendering remain real; a delayed test driver cannot skip a phase.
+        const nativeTimeout = view.setTimeout, nativeClear = view.clearTimeout
+        const originalNow = Object.getOwnPropertyDescriptor(view.performance, 'now')
+        let now = 0, nextId = -1
+        const scheduled = [], pending = new Map()
+        Object.defineProperty(view.performance, 'now', { configurable: true, value: () => now })
         const listeners = new Set(), captured = []
         view.setTimeout = function(callback, delay, ...args) {
-          if (delay === interval) scheduled.push(view.performance.now())
-          return nativeTimeout.call(this, callback, delay, ...args)
+          if (delay !== interval) return nativeTimeout.call(this, callback, delay, ...args)
+          const id = nextId--
+          scheduled.push(now)
+          pending.set(id, { due: now + delay, fire: () => callback(...args) })
+          return id
+        }
+        view.clearTimeout = function(id) {
+          if (!pending.delete(id)) nativeClear.call(this, id)
+        }
+        async function advance(elapsed) {
+          now += elapsed
+          for (const [id, timer] of [...pending]) if (timer.due <= now && pending.delete(id)) await timer.fire()
         }
         view.matchMedia = function(query) {
           const media = nativeMatchMedia.call(this, query)
@@ -1536,19 +1571,32 @@ try {
             animation: bar ? view.getComputedStyle(bar).animationName : null,
             display: bar ? view.getComputedStyle(bar).display : null, delay: bar?.style.animationDelay, listeners: listeners.size }
         }
-        window.autoplayMotion = { read, captured, gallery, autoplay, async open() {
+        // Sample real keyframes at a known local animation time, without
+        // overriding the delay that the plugin sets on motion restoration.
+        function sampleAt(localTime) {
+          const bar = doc.querySelector('.expose__autoplay-bar')
+          const animation = bar?.getAnimations().find(item => item.animationName === 'expose-autoplay-progress')
+          if (animation) { animation.pause(); animation.currentTime = localTime }
+          return read()
+        }
+        window.autoplayMotion = { read, advance, sampleAt, captured, gallery, autoplay, async open() {
           await gallery.open(0)
           if (!initiallyReduced) autoplay.start()
         }, cleanup() {
           gallery.destroy()
           view.matchMedia = nativeMatchMedia
           view.setTimeout = nativeTimeout
+          view.clearTimeout = nativeClear
+          if (originalNow) Object.defineProperty(view.performance, 'now', originalNow)
+          else delete view.performance.now
         } }
         await window.autoplayMotion.open()
       }, { kind, initiallyReduced, interval })
       const sample = () => motionPage.evaluate(() => window.autoplayMotion.read())
-      await motionPage.waitForFunction(interval => window.autoplayMotion.read().elapsed >= interval * .24, interval)
-      const before = await sample()
+      const advance = ms => motionPage.evaluate(ms => window.autoplayMotion.advance(ms), ms)
+      const sampleAt = time => motionPage.evaluate(time => window.autoplayMotion.sampleAt(time), time)
+      await advance(interval / 4)
+      const before = await sampleAt(interval / 4)
       if (!before.active || before.index !== 0 || before.count !== 1) throw new Error('Autoplay initial countdown changed: ' + JSON.stringify(before))
       if (initiallyReduced) {
         if (before.animation !== 'none' || before.width < .98) throw new Error('Initial static autoplay indicator is not full: ' + JSON.stringify(before))
@@ -1557,35 +1605,38 @@ try {
         await motionPage.emulateMedia({ reducedMotion: 'reduce' })
         await motionPage.waitForFunction(() => window.autoplayMotion.read().animation === 'none' && window.autoplayMotion.read().width > .98)
       }
-      await motionPage.waitForFunction(interval => window.autoplayMotion.read().elapsed >= interval * .56, interval)
+      await advance(interval / 4)
       await motionPage.emulateMedia({ reducedMotion: 'no-preference' })
       await motionPage.waitForFunction(() => window.autoplayMotion.read().animation === 'expose-autoplay-progress')
       await motionPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-      const restored = await sample()
+      const restored = await sampleAt(0)
       const details = JSON.stringify({ kind, initiallyReduced, restored })
       if (!restored.active || restored.index !== 0 || restored.count !== 1 || Math.abs(restored.width - restored.elapsed / interval) > .12) {
         throw new Error('Motion restoration must reveal the elapsed countdown: ' + details)
       }
       if (restored.listeners !== 1) throw new Error('Autoplay progress motion listener must belong to its open bar: ' + details)
       // A second motion change still belongs to the same timer.
+      await advance(interval / 4)
       await motionPage.emulateMedia({ reducedMotion: 'reduce' })
       await motionPage.waitForFunction(() => window.autoplayMotion.read().animation === 'none' && window.autoplayMotion.read().width > .98)
       await motionPage.emulateMedia({ reducedMotion: 'no-preference' })
       await motionPage.waitForFunction(() => window.autoplayMotion.read().animation === 'expose-autoplay-progress')
       await motionPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-      const repeated = await sample()
-      if (repeated.index === 0 && (repeated.count !== 1 || Math.abs(repeated.width - repeated.elapsed / interval) > .12)) {
+      const repeated = await sampleAt(0)
+      if (!repeated.active || repeated.index !== 0 || repeated.count !== 1 || Math.abs(repeated.width - repeated.elapsed / interval) > .12) {
         throw new Error('Repeated motion restoration reset the countdown: ' + JSON.stringify(repeated))
       }
-      await motionPage.waitForFunction(() => window.autoplayMotion.read().index === 1 && !window.autoplayMotion.read().active)
+      await advance(interval / 4 - 1)
+      if ((await sample()).index !== 0) throw new Error('Finite autoplay advanced before its deadline')
+      await advance(1)
       const ended = await sample()
-      if (ended.count !== 1 || ended.elapsed < interval - 50 || ended.elapsed > interval + 800 || ended.display !== 'none') {
+      if (ended.index !== 1 || ended.active || ended.count !== 1 || ended.elapsed !== interval || ended.display !== 'none') {
         throw new Error('Finite autoplay did not finish on the original timer: ' + JSON.stringify(ended))
       }
       await motionPage.evaluate(() => window.autoplayMotion.gallery.close())
       if ((await sample()).listeners !== 0) throw new Error('Closing retained the bar motion listener')
       await motionPage.evaluate(() => window.autoplayMotion.open())
-      await motionPage.evaluate(() => new Promise(resolve => setTimeout(resolve, 120)))
+      await advance(120)
       const retained = await motionPage.evaluate(() => {
         const { read, captured } = window.autoplayMotion
         const before = read()
