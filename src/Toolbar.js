@@ -135,7 +135,12 @@ export class Toolbar {
     btn.addEventListener('click', (e) => {
       e.stopPropagation()
       const reportError = error => {
-        console.error(`Expose: toolbar action "${config.name}" failed`, error)
+        try {
+          const result = console.error(`Expose: toolbar action "${config.name}" failed`, error)
+          if (result !== undefined) void Promise.resolve(result).catch(() => {})
+        } catch {
+          // A failing host logger must not leak an error from the action.
+        }
       }
       try {
         if (config.toggle) {

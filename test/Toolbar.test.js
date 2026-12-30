@@ -116,6 +116,46 @@ test('toolbar observes asynchronous and synchronous click errors', async () => {
   }
 })
 
+for (const loggerMode of ['throw', 'reject']) {
+  for (const actionMode of ['throw', 'reject']) {
+    test(`toolbar isolates a failing ${loggerMode} logger from a ${actionMode} action`, async () => {
+      const previousDocument = globalThis.document
+      const previousError = console.error
+      const reported = []
+      const actionError = new Error('ordinary toolbar action failed')
+      const loggerError = new Error('host logger unavailable')
+      let continued = 0
+      globalThis.document = { createElement: tag => new FakeElement(tag) }
+      console.error = (...args) => {
+        reported.push(args)
+        if (loggerMode === 'throw') throw loggerError
+        return Promise.reject(loggerError)
+      }
+      const toolbar = new Toolbar({ toolbar: [] }, { close() {} })
+      try {
+        toolbar.addButton({
+          name: 'failure',
+          icon: '<svg></svg>',
+          onClick() {
+            if (actionMode === 'throw') throw actionError
+            return Promise.reject(actionError)
+          },
+        })
+        toolbar.addButton({ name: 'continue', icon: '<svg></svg>', onClick() { continued++ } })
+        assert.doesNotThrow(() => toolbar.element.children[0].click())
+        toolbar.element.children[1].click()
+        await new Promise(resolve => setImmediate(resolve))
+        assert.deepEqual(reported, [['Expose: toolbar action "failure" failed', actionError]])
+        assert.equal(continued, 1)
+      } finally {
+        toolbar.destroy()
+        console.error = previousError
+        globalThis.document = previousDocument
+      }
+    })
+  }
+}
+
 test('toolbar built-ins and element factories work without string HTML sinks', () => {
   const previousDocument = globalThis.document
   const create = tag => {
