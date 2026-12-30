@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { runInNewContext } from 'node:vm'
 import { AnimationManager } from '../src/AnimationManager.js'
 import { animationDelay, animationFrame, cssTransition } from '../src/animations/_helpers.js'
 
@@ -19,6 +20,51 @@ test('aborting an animation settles the manager even when the extension never do
   const pending = new AnimationManager().enter({ style: {} }, 'pending', controller.signal)
   controller.abort()
   await pending
+})
+
+for (const kind of ['native', 'cross-realm', 'nested-thenable']) {
+  test(`animation completion ignores the fulfilled ${kind} value`, async () => {
+    let reads = 0
+    const value = { get then() { reads++; return undefined } }
+    const result = kind === 'native' ? Promise.resolve(value)
+      : kind === 'cross-realm' ? runInNewContext('Promise.resolve(value)', { value })
+      : { then(resolve) { resolve({ then(finish) { finish(value) } }) } }
+    const name = `settled-${kind}`
+    AnimationManager.register(name, {
+      enter() { return result },
+      exit() {},
+      transition() {},
+    })
+    await new AnimationManager().enter({ style: {} }, name)
+    assert.equal(reads, 1)
+  })
+}
+
+test('animation completion still rejects genuine failures and observes late rejection after abort', async () => {
+  const failure = new Error('animation failed')
+  let rejectPending
+  let notifyStarted
+  const started = new Promise(resolve => { notifyStarted = resolve })
+  AnimationManager.register('settlement-failure', {
+    enter() { return Promise.reject(failure) },
+    exit() {
+      const result = new Promise((resolve, reject) => { rejectPending = reject })
+      notifyStarted()
+      return result
+    },
+    transition() { throw failure },
+  })
+  const manager = new AnimationManager()
+  const overlay = { style: {} }
+  await assert.rejects(manager.enter(overlay, 'settlement-failure'), error => error === failure)
+  await assert.rejects(manager.transition(overlay, overlay, 1, 'settlement-failure'), error => error === failure)
+  const controller = new AbortController()
+  const pending = manager.exit(overlay, 'settlement-failure', controller.signal)
+  await started
+  controller.abort()
+  await pending
+  rejectPending(failure)
+  await new Promise(resolve => setImmediate(resolve))
 })
 
 test('built-in animation primitives cancel pending DOM work on abort', async () => {
