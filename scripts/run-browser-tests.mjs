@@ -82,6 +82,144 @@ try {
   }
   console.log('Browser lifecycle passed:', result)
 
+  // Failed custom enter animations must not leave the open dialog off-screen
+  // or clipped, even when their logical lifecycle and slide index advance.
+  await page.evaluate(async () => {
+    const { Expose } = await import('/src/index.js')
+    const originalError = console.error
+    const reports = []
+    const failure = new Error('native custom enter failed after setup')
+    console.error = (_, error) => reports.push(error)
+    try {
+      for (const inFrame of [false, true]) {
+        let frame, doc = document
+        if (inFrame) {
+          frame = document.createElement('iframe')
+          frame.style.cssText = 'width:640px;height:420px;border:0'
+          frame.srcdoc = '<!doctype html><link rel="stylesheet" href="/styles/expose.css">'
+          const ready = new Promise(resolve => { frame.onload = resolve })
+          document.body.append(frame)
+          await ready
+          doc = frame.contentDocument
+        }
+        const opener = doc.body.appendChild(doc.createElement('button'))
+        opener.textContent = 'Enter recovery opener'
+        try {
+          for (const asyncFailure of [false, true]) {
+            let failed = false, opens = 0, expectedStyles
+            const name = `enter-recovery-native-${inFrame}-${asyncFailure}`
+            Expose.registerAnimation(name, {
+              enter(overlay) {
+                if (failed) { overlay.style.opacity = '1'; overlay.style.transform = 'translateX(2px)'; return }
+                failed = true
+                overlay.style.opacity = '0'
+                overlay.style.transform = 'translate3d(100vw,0,0)'
+                overlay.style.clipPath = 'inset(100%)'
+                overlay.style.filter = 'blur(20px)'
+                overlay.style.perspective = '300px'
+                overlay.style.transition = 'transform 5000ms ease'
+                overlay.style.setProperty('--enter-host-marker', 'kept')
+                if (asyncFailure) return Promise.reject(failure)
+                throw failure
+              },
+              exit(overlay) { overlay.style.opacity = '0' },
+              transition(current, next) { current.style.display = 'none'; next.style.display = '' },
+            })
+            const slide = id => ({ src: owner => {
+              const button = owner.createElement('button')
+              button.textContent = id
+              button.dataset.enterRecovery = id
+              button.style.cssText = 'width:100px;height:40px'
+              return button
+            } })
+            const gallery = new Expose([slide('first'), slide('second')], { ownerDocument: doc, animation: name, preload: 0, loop: false })
+            gallery.on('open', () => {
+              const overlay = doc.querySelector('.expose')
+              overlay.style.setProperty('transform-origin', '25% 75%', 'important')
+              overlay.style.setProperty('perspective', '1200px', 'important')
+              overlay.style.setProperty('transition', 'opacity 0ms linear', 'important')
+              if (asyncFailure) {
+                // Mixed-priority longhands may have no serializable shorthand.
+                overlay.style.setProperty('transition-duration', '0s')
+                overlay.style.setProperty('filter', 'brightness(1)', 'important')
+                overlay.style.setProperty('clip-path', 'inset(0px)', 'important')
+              }
+              expectedStyles = ['transform', 'transform-origin', 'filter', 'clip-path', 'perspective', 'z-index',
+                'transition', 'transition-property', 'transition-duration', 'transition-timing-function',
+                'transition-delay', 'transition-behavior'].map(property => [property,
+                overlay.style.getPropertyValue(property), overlay.style.getPropertyPriority(property)])
+            })
+            gallery.on('open:complete', () => opens++)
+            const hit = id => {
+              const button = doc.querySelector(`[data-enter-recovery="${id}"]`)
+              const box = button.getBoundingClientRect()
+              return box.x >= 0 && box.y >= 0 && box.right <= doc.defaultView.innerWidth
+                && box.bottom <= doc.defaultView.innerHeight
+                && doc.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === button
+            }
+            try {
+              opener.focus()
+              await gallery.open()
+              const overlay = doc.querySelector('.expose')
+              if (!gallery.isOpen() || opens !== 1 || !hit('first') || overlay.style.opacity !== '1'
+                || expectedStyles.some(([property, value, priority]) =>
+                  overlay.style.getPropertyValue(property) !== value || overlay.style.getPropertyPriority(property) !== priority)
+                || overlay.style.getPropertyValue('--enter-host-marker') !== 'kept') {
+                throw new Error(`Failed enter did not restore actual visible content and owned styles (${inFrame}, ${asyncFailure})`)
+              }
+              await gallery.next()
+              if (gallery.getIndex() !== 1 || !hit('second')) throw new Error('Navigation after failed enter is not visible')
+              await gallery.close()
+              if (doc.activeElement !== opener || doc.querySelector('.expose')) throw new Error('Failed enter did not close and restore focus')
+              await gallery.open(0)
+              if (opens !== 2 || !hit('first') || doc.querySelector('.expose').style.transform !== 'translateX(2px)') {
+                throw new Error('Successful reopen lost its own custom animation styles')
+              }
+              await gallery.close()
+            } finally { gallery.destroy() }
+          }
+          // A retired enter rejection must not restore its former overlay's
+          // styles onto a new successful opening.
+          let rejectOld, enterCount = 0
+          const name = `enter-late-failure-${inFrame}`
+          Expose.registerAnimation(name, {
+            enter(overlay) {
+              if (++enterCount === 1) {
+                overlay.style.transform = 'translateX(100vw)'
+                return new Promise((_, reject) => { rejectOld = reject })
+              }
+              overlay.style.transform = 'translateX(3px)'
+              overlay.style.opacity = '1'
+            },
+            exit(overlay) { overlay.style.opacity = '0' },
+            transition(current, next) { current.style.display = 'none'; next.style.display = '' },
+          })
+          const gallery = new Expose([{ src: owner => owner.createElement('button') }], { ownerDocument: doc, animation: name })
+          try {
+            opener.focus()
+            const first = gallery.open()
+            for (let attempt = 0; attempt < 20 && !rejectOld; attempt++) await Promise.resolve()
+            if (!rejectOld) throw new Error('Pending custom enter did not start')
+            await gallery.close()
+            await first
+            await gallery.open()
+            const current = doc.querySelector('.expose')
+            rejectOld(failure)
+            await new Promise(resolve => doc.defaultView.setTimeout(resolve, 0))
+            if (!gallery.isOpen() || doc.querySelector('.expose') !== current
+              || current.style.transform !== 'translateX(3px)' || current.style.opacity !== '1') {
+              throw new Error('Retired enter failure changed a new open overlay')
+            }
+            await gallery.close()
+            if (doc.activeElement !== opener) throw new Error('Retired enter failure lost opener focus')
+          } finally { gallery.destroy() }
+        } finally { opener.remove(); frame?.remove() }
+      }
+      if (reports.length !== 4 || reports.some(error => error !== failure)) throw new Error('Enter error identity/count changed')
+    } finally { console.error = originalError }
+  })
+  console.log('Native failed custom enter restores visibility/hit target and original owned styles, including successful reopen')
+
   // Only the browser's actual double-click gesture may toggle zoom. A pair
   // of distinct clicks or a click after a captured pan is not a double-click.
   const zoomClickPage = await newFixturePage(browser, { viewport: { width: 1000, height: 700 }, reducedMotion: 'reduce' })

@@ -269,7 +269,7 @@ Expose.registerAnimation('instant', {
 })
 ```
 
-Stop animation-owned timers and frames when the signal aborts. A failing custom animation is caught and the gallery restores a stable visual state instead of becoming locked.
+Stop animation-owned timers and frames when the signal aborts. A failing custom animation is caught and the gallery restores a stable visual state instead of becoming locked. If enter fails while still current, the overlay restores its original inline transform, transform origin, filter, clip path, perspective, z-index and transition styles and becomes visible; other application styling and successful custom animations are not reset.
 
 ## Built-in plugins
 

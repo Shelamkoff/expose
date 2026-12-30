@@ -87,6 +87,22 @@ function containsFocusTarget(overlay, element) {
   return false
 }
 
+// Only the visual properties used by the animation layer are recovered.
+// Keep unrelated application/plugin styles and successful custom styles intact.
+const enterVisualProperties = ['transform', 'transform-origin', 'filter', 'clip-path', 'perspective', 'z-index']
+const enterTransitionProperties = ['transition', 'transition-property', 'transition-duration', 'transition-timing-function', 'transition-delay', 'transition-behavior']
+
+function snapshotInlineStyles(style, properties) {
+  return properties.map(property => [property, style.getPropertyValue(property), style.getPropertyPriority(property)])
+}
+
+function restoreInlineStyles(style, snapshot) {
+  for (const [property, value, priority] of snapshot) {
+    if (value) style.setProperty(property, value, priority)
+    else style.removeProperty(property)
+  }
+}
+
 function reportError(report, error) {
   try {
     const result = report(error)
@@ -737,10 +753,24 @@ export class Expose {
     this.#isAnimating = true
     const animationController = this.#newController()
     this.#animationController = animationController
+    const style = openingOverlay.style
+    const visualStyles = snapshotInlineStyles(style, enterVisualProperties)
+    const transitionStyles = snapshotInlineStyles(style, enterTransitionProperties)
+    const opacityPriority = style.getPropertyPriority('opacity')
     try {
       await this.#animationManager.enter(openingOverlay, this.#getAnimationName(), animationController.signal)
     } catch (error) {
-      if (this.#overlay === openingOverlay) openingOverlay.style.opacity = '1'
+      if (this.#overlay === openingOverlay && this.#animationController === animationController
+        && this.#isOpen && !this.#closing && !this.#destroyed) {
+        // A failed enter can leave an otherwise open modal translated or
+        // clipped off-screen. Settle the recovery without a retired transition
+        // clock, then restore the original inline transition configuration.
+        style.setProperty('transition', 'none', 'important')
+        restoreInlineStyles(style, visualStyles)
+        style.setProperty('opacity', '1', opacityPriority)
+        void openingOverlay.offsetHeight
+        restoreInlineStyles(style, transitionStyles)
+      }
       reportError(failure => console.error('Expose: enter animation failed', failure), error)
     } finally {
       // A cancelled enter must not unlock a newer navigation transition.

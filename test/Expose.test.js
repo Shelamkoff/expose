@@ -530,6 +530,64 @@ test('failed custom animation cannot leave selected slide invisible', async () =
   }
 }))
 
+test('a failed custom enter restores owned visual styles and preserves the current gallery', async () => withDOM(async ({ document, button: opener }) => {
+  const originalError = console.error
+  const failure = new Error('enter failed after setup')
+  const reported = []
+  console.error = (_, error) => reported.push(error)
+  try {
+    for (const asyncFailure of [false, true]) {
+      let failed = false
+      const animation = `broken-enter-styles-${asyncFailure}`
+      Expose.registerAnimation(animation, {
+        enter(overlay) {
+          if (failed) { overlay.style.opacity = '1'; overlay.style.transform = 'translateX(2px)'; return }
+          failed = true
+          overlay.style.opacity = '0'
+          overlay.style.transform = 'translateX(100vw)'
+          overlay.style.clipPath = 'inset(100%)'
+          overlay.style.filter = 'blur(20px)'
+          overlay.style.perspective = '300px'
+          overlay.style.transition = 'transform 5000ms ease'
+          overlay.style.setProperty('--application-color', 'blue')
+          if (asyncFailure) return Promise.reject(failure)
+          throw failure
+        },
+        exit(overlay) { overlay.style.opacity = '0' },
+        transition(current, next) { current.style.display = 'none'; next.style.display = '' },
+      })
+      const gallery = new Expose(slides(2), { animation, preload: 0 })
+      gallery.on('open', () => {
+        const overlay = document.querySelector('.expose')
+        overlay.style.perspective = '1200px'
+        overlay.style.transition = 'opacity 0ms linear'
+      })
+      try {
+        opener.focus()
+        await gallery.open()
+        const overlay = document.querySelector('.expose')
+        assert.equal(overlay.style.opacity, '1')
+        assert.equal(overlay.style.transform, '')
+        assert.equal(overlay.style.clipPath, '')
+        assert.equal(overlay.style.filter, '')
+        assert.equal(overlay.style.perspective, '1200px')
+        assert.equal(overlay.style.transition, 'opacity 0ms linear')
+        assert.equal(overlay.style.getPropertyValue('--application-color'), 'blue')
+        assert.equal(gallery.isOpen(), true)
+        await gallery.next()
+        assert.equal(gallery.getIndex(), 1)
+        await gallery.close()
+        assert.equal(document.activeElement, opener)
+        await gallery.open(0)
+        assert.equal(document.querySelector('.expose').style.transform, 'translateX(2px)', 'successful custom styles remain owned by the animation')
+        await gallery.close()
+      } finally { gallery.destroy() }
+    }
+    assert.deepEqual(reported, [failure, failure])
+  } finally { console.error = originalError }
+}))
+
+
 test('stacked galleries restore focus without Array.prototype.at', async () => withDOM(async ({ document, button }) => {
   const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'at')
   const first = new Expose(slides(1), { animation: 'none' })
