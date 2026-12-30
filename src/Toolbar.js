@@ -1,5 +1,22 @@
 import { isToolbarIcon, setToolbarIcon, svgIcon } from './toolbarIcons.js'
 
+function reportToolbarError(message, error) {
+  try {
+    const result = console.error(message, error)
+    if (result === undefined) return
+    const ignore = () => {}
+    try {
+      // Direct native observation works across realms without forwarding an
+      // already-assimilated, unused logging result.
+      Promise.prototype.then.call(result, ignore, ignore)
+    } catch {
+      void Promise.resolve(result).then(ignore, ignore)
+    }
+  } catch {
+    // A failing host logger must not interrupt toolbar recovery.
+  }
+}
+
 /**
  * Toolbar — always-present core component.
  * Plugins register buttons via PluginContext.toolbar.add().
@@ -134,15 +151,7 @@ export class Toolbar {
     this.#buttonControllers.set(config.name, controller)
     btn.addEventListener('click', (e) => {
       e.stopPropagation()
-      const reportError = error => {
-        try {
-          const result = console.error(`Expose: toolbar action "${config.name}" failed`, error)
-          // Ignore either settlement without propagating the logger value.
-          if (result !== undefined) void Promise.resolve(result).then(() => {}, () => {})
-        } catch {
-          // A failing host logger must not leak an error from the action.
-        }
-      }
+      const reportError = error => reportToolbarError(`Expose: toolbar action "${config.name}" failed`, error)
       try {
         if (config.toggle) {
           this.setToggleState(config.name, !this.#toggleStates.get(config.name))
@@ -348,7 +357,7 @@ export class Toolbar {
     try {
       visible = rule(context.slide)
     } catch (error) {
-      console.error(`Expose: toolbar visibility rule "${name}" failed`, error)
+      reportToolbarError(`Expose: toolbar visibility rule "${name}" failed`, error)
     }
     if (this.#visibilityContext === context && this.#buttons.get(name) === btn) {
       btn.style.display = visible ? '' : 'none'

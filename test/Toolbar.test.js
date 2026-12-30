@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { runInNewContext } from 'node:vm'
 import { Toolbar } from '../src/Toolbar.js'
 
 class FakeElement {
@@ -200,6 +201,103 @@ for (const actionMode of ['throw', 'reject']) {
     }
   })
 }
+
+for (const stage of ['update', 'add']) {
+  for (const mode of ['throw', 'reject', 'foreign-reject', 'thenable', 'fulfilled', 'foreign-fulfilled']) {
+    test(`toolbar visibility survives a ${mode} logger during ${stage}`, async () => {
+      const previousDocument = globalThis.document
+      const previousError = console.error
+      const failure = new Error('ordinary visibility failure')
+      const loggerFailure = new Error('logger unavailable')
+      const reported = []
+      let reads = 0
+      let thenCalls = 0
+      let healthyCalls = 0
+      const value = { get then() { reads++; return undefined } }
+      globalThis.document = { createElement: tag => new FakeElement(tag) }
+      console.error = (...args) => {
+        reported.push(args)
+        if (mode === 'throw') throw loggerFailure
+        if (mode === 'reject') return Promise.reject(loggerFailure)
+        if (mode === 'foreign-reject') return runInNewContext('Promise.reject(error)', { error: loggerFailure })
+        if (mode === 'thenable') return { then(_resolve, reject) { thenCalls++; reject(loggerFailure) } }
+        if (mode === 'foreign-fulfilled') return runInNewContext('Promise.resolve(value)', { value })
+        return Promise.resolve(value)
+      }
+      const toolbar = new Toolbar({ toolbar: [] }, { close() {} })
+      const conditional = {
+        name: 'conditional', icon: '<svg></svg>', onClick() {},
+        visible(slide) { if (slide.caption === 'bad') throw failure; return true },
+      }
+      const following = {
+        name: 'following', icon: '<svg></svg>', onClick() { healthyCalls++ },
+        visible: slide => slide.caption === 'bad',
+      }
+      const find = name => toolbar.element.children.find(button => button.dataset.name === name)
+      const good = { src: '/good.jpg', caption: 'good' }
+      const bad = { src: '/bad.jpg', caption: 'bad' }
+      try {
+        if (stage === 'update') toolbar.addButton(conditional)
+        toolbar.addButton(following)
+        toolbar.updateVisibility(good)
+        if (stage === 'update') assert.equal(find('conditional').style.display, '')
+        assert.equal(find('following').style.display, 'none')
+        assert.doesNotThrow(() => toolbar.updateVisibility(bad))
+        if (stage === 'add') assert.doesNotThrow(() => toolbar.addButton(conditional))
+        await new Promise(resolve => setImmediate(resolve))
+        assert.deepEqual(reported, [['Expose: toolbar visibility rule "conditional" failed', failure]])
+        assert.equal(find('conditional').style.display, 'none')
+        assert.equal(find('following').style.display, '')
+        find('following').click()
+        assert.equal(healthyCalls, 1)
+        if (mode === 'thenable') assert.equal(thenCalls, 1)
+        if (mode.endsWith('fulfilled')) assert.equal(reads, 1)
+        toolbar.updateVisibility(good)
+        assert.equal(find('conditional').style.display, '')
+        assert.equal(find('following').style.display, 'none')
+      } finally {
+        toolbar.destroy()
+        console.error = previousError
+        globalThis.document = previousDocument
+      }
+    })
+  }
+}
+
+test('a reentrant visibility update from the failing logger owns the current button state', () => {
+  const previousDocument = globalThis.document
+  const previousError = console.error
+  globalThis.document = { createElement: tag => new FakeElement(tag) }
+  const toolbar = new Toolbar({ toolbar: [] }, { close() {} })
+  const good = { src: '/good.jpg', caption: 'good' }
+  const bad = { src: '/bad.jpg', caption: 'bad' }
+  const failure = new Error('ordinary visibility failure')
+  const reported = []
+  console.error = (...args) => {
+    reported.push(args)
+    toolbar.updateVisibility(good)
+    throw new Error('host logger unavailable')
+  }
+  try {
+    toolbar.addButton({
+      name: 'conditional', icon: '<svg></svg>', onClick() {},
+      visible(slide) { if (slide.caption === 'bad') throw failure; return true },
+    })
+    toolbar.addButton({
+      name: 'following', icon: '<svg></svg>', onClick() {},
+      visible: slide => slide.caption === 'bad',
+    })
+    assert.doesNotThrow(() => toolbar.updateVisibility(bad))
+    const [conditional, following] = toolbar.element.children
+    assert.deepEqual(reported, [['Expose: toolbar visibility rule "conditional" failed', failure]])
+    assert.equal(conditional.style.display, '')
+    assert.equal(following.style.display, 'none')
+  } finally {
+    toolbar.destroy()
+    console.error = previousError
+    globalThis.document = previousDocument
+  }
+})
 
 test('toolbar observes a getter-backed thenable with one lookup and its actual receiver', async () => {
   const previousDocument = globalThis.document
