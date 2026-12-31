@@ -1009,7 +1009,7 @@ async function run() {
   widget.append(thumb)
   document.querySelector('#expose-test-input').parentElement.append(widget)
   widget.focus()
-  for (const role of ['slider', 'spinbutton', 'combobox', 'listbox', 'searchbox textbox']) {
+  for (const role of ['slider', 'spinbutton', 'combobox', 'listbox', 'radio', 'radiogroup', 'tab', 'tablist', 'searchbox textbox']) {
     widget.setAttribute('role', role)
     const key = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
     thumb.dispatchEvent(key)

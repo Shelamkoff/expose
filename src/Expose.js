@@ -231,7 +231,7 @@ function isControlEvent(event) {
   const path = event.composedPath?.() ?? [event.target]
   return path.some(node => ((node?.tagName === 'VIDEO' || node?.tagName === 'AUDIO') && node.controls)
     || node?.isContentEditable || node?.matches?.(
-      'input, textarea, select, [contenteditable], [role~="textbox" i], [role~="searchbox" i], [role~="slider" i], [role~="spinbutton" i], [role~="combobox" i], [role~="listbox" i]',
+      'input, textarea, select, [contenteditable], [role~="textbox" i], [role~="searchbox" i], [role~="slider" i], [role~="spinbutton" i], [role~="combobox" i], [role~="listbox" i], [role~="radio" i], [role~="radiogroup" i], [role~="tab" i], [role~="tablist" i]',
     ))
 }
 
