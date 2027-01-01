@@ -47,7 +47,7 @@ gallery.destroy()
   await cp(join(root, 'typecheck/package-consumer.mts'), join(consumer, 'consumer.mts'))
   for (const resolution of ['NodeNext', 'Bundler']) {
     execFileSync(process.execPath, [
-      compiler, '--noEmit', '--strict', '--target', 'ES2022',
+      compiler, '--noEmit', '--strict', '--noUncheckedSideEffectImports', '--target', 'ES2022',
       '--module', resolution === 'NodeNext' ? 'NodeNext' : 'ESNext',
       '--moduleResolution', resolution, 'consumer.mts',
     ], { cwd: consumer, stdio: 'inherit' })

@@ -135,13 +135,14 @@ export function scatterTiles(img, container, cols, rows, signal) {
   const tw = ir.width / cols, th = ir.height / rows
   const ox = ir.left - cr.left, oy = ir.top - cr.top
   const tiles = []
+  const imageUrl = img.currentSrc || img.src
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const el = document.createElement('div')
       el.style.cssText =
         `position:absolute;left:${ox + c * tw}px;top:${oy + r * th}px;` +
         `width:${tw}px;height:${th}px;will-change:transform,opacity;backface-visibility:hidden`
-      el.style.backgroundImage = `url("${img.src}")`
+      el.style.backgroundImage = `url("${imageUrl}")`
       el.style.backgroundSize = `${ir.width}px ${ir.height}px`
       el.style.backgroundPosition = `${-c * tw}px ${-r * th}px`
       grid.appendChild(el)
@@ -177,6 +178,11 @@ export function scatterTiles(img, container, cols, rows, signal) {
  *   enterFrom: (tile: Tile) => string, animate: (tile: Tile, entering: boolean) => void }} effect
  */
 export async function transitionTiles(current, next, duration, signal, effect) {
+  if (duration === 0) {
+    current.style.display = 'none'
+    next.style.display = ''
+    return
+  }
   const img = current.querySelector('img')
   if (!img) return transitionPair(current, next, duration, signal)
 

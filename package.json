@@ -17,7 +17,10 @@
       },
       "import": "./dist/src/index.js"
     },
-    "./styles.css": "./dist/styles/expose.css",
+    "./styles.css": {
+      "types": "./dist/styles/expose.d.ts",
+      "default": "./dist/styles/expose.css"
+    },
     "./package.json": "./package.json"
   },
   "files": [

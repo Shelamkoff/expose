@@ -1,4 +1,5 @@
 import { svgIcon } from '../toolbarIcons.js'
+import { onCollectionRevision } from '../pluginCollection.js'
 const ICONS = {
   rotateCW: svgIcon([["path",{"d":"M4.05 11a8 8 0 1 1 .5 4m-.5 5v-5h5"}]], 20, true),
   rotateCCW: svgIcon([["path",{"d":"M19.95 11a8 8 0 1 0 -.5 4m.5 5v-5h-5"}]], 20, true),
@@ -34,8 +35,13 @@ export function createTransform() {
     return state
   }
 
+  function canTransform() {
+    const slide = ctx?.getSlide()
+    return Boolean(ctx?.isOpen() && slide && isImage(slide) && ctx.getSlideElement()?.transformEl)
+  }
+
   function apply() {
-    if (!ctx) return
+    if (!canTransform()) return
     const entry = ctx.getSlideElement()
     if (!entry?.transformEl) return
     const t = getState(ctx.getIndex())
@@ -44,7 +50,7 @@ export function createTransform() {
   }
 
   function rotateCW() {
-    if (!ctx) return
+    if (!canTransform()) return
     const t = getState(ctx.getIndex())
     t.rotation += 90
     apply()
@@ -52,7 +58,7 @@ export function createTransform() {
   }
 
   function rotateCCW() {
-    if (!ctx) return
+    if (!canTransform()) return
     const t = getState(ctx.getIndex())
     t.rotation -= 90
     apply()
@@ -60,7 +66,7 @@ export function createTransform() {
   }
 
   function flipH() {
-    if (!ctx) return
+    if (!canTransform()) return
     const t = getState(ctx.getIndex())
     t.flipH = !t.flipH
     apply()
@@ -68,7 +74,7 @@ export function createTransform() {
   }
 
   function flipV() {
-    if (!ctx) return
+    if (!canTransform()) return
     const t = getState(ctx.getIndex())
     t.flipV = !t.flipV
     apply()
@@ -101,7 +107,7 @@ export function createTransform() {
       unsubs.push(
         context.on('close', () => transforms.clear()),
         context.on('slide:change', () => apply()),
-        context.on('slides:change', () => {
+        onCollectionRevision(context, () => {
           transforms.clear()
           for (let index = 0; index < context.getSlideCount(); index++) {
             const entry = context.getSlideElement(index)

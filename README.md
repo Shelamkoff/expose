@@ -135,12 +135,15 @@ const videoSlide = {
 const iframeSlide = {
   src: {
     type: 'iframe',
+    title: 'Interactive map',
     url: 'https://example.com/embed',
     allow: 'fullscreen',
     sandbox: 'allow-scripts allow-same-origin',
   },
 }
 ```
+
+Use a descriptive `src.title` for iframe slides. If it is absent or blank, the renderer uses the first nonblank `slide.alt`, `slide.caption`, or the fallback "Embedded content".
 
 ### Custom renderer
 
@@ -160,7 +163,7 @@ const customSlide = {
 }
 ```
 
-A plain string is classified from its URL extension; use an explicit source object when the URL is ambiguous. The optional `preview` property is application metadata used in the online demo; the library uses `thumb` for the thumbnails plugin. A custom renderer may return an `HTMLElement` directly or `{ element, destroy }`. It must do so synchronously; Promise-returning renderers produce a visible render error while their rejected Promises are observed.
+A plain string is classified from its URL extension; use an explicit source object when the URL is ambiguous. The optional `preview` property is application metadata used in the online demo; the library uses `thumb` for the thumbnails plugin. A custom renderer may return an `HTMLElement` directly or `{ element, destroy }`. It must do so synchronously; Promise-returning renderers produce a visible render error while their rejected Promises are observed. Each concurrently rendered slide must return a distinct element. Reusing an element still owned by another slide produces a render error without moving or destroying the original; a released element may be returned again.
 
 ## Configuration
 
@@ -168,13 +171,13 @@ A plain string is classified from its URL extension; use an explicit source obje
 | --- | --- | --- | --- |
 | `loop` | `boolean` | `true` | Wraps previous/next navigation at the ends. |
 | `navigation` | `boolean` | `true` | Displays previous and next arrow buttons. Keyboard and swipe navigation remain separate. |
-| `closeOnBackdrop` | `boolean` | `true` | Closes when the backdrop is clicked. |
+| `closeOnBackdrop` | `boolean` | `true` | Closes on a deliberate click of the visible backdrop outside slide content, not a pan, swipe, or other drag. |
 | `animation` | `string` | `'fade'` | Registered animation name. |
 | `animationDuration` | `number` | `300` | Non-negative duration in milliseconds. |
 | `preload` | `number` | `1` | Number of neighboring slides retained on each side; slides outside this window are disposed. |
 | `startIndex` | `number` | `0` | Initial index used when `open()` receives no index. |
 | `toolbar` | `ToolbarItem[]` | `[]` | `'counter'` and custom button definitions. |
-| `counterFormat` | `string` | `'{current} / {total}'` | Counter template. |
+| `counterFormat` | `string` | `'{current} / {total}'` | Counter template. All occurrences of `{current}` and `{total}` are replaced; only the first current number rolls. |
 | `plugins` | `ExposePlugin[]` | `[]` | Plugins installed during construction. |
 
 Invalid option and slide shapes throw synchronously during construction or mutation. The counter rolls upward for every change, including the loop from the last slide to the first.
@@ -200,11 +203,11 @@ Invalid option and slide shapes throw synchronously during construction or mutat
 | `on` / `off` / `once` | subscription API | Manages event handlers; `on` and `once` return unsubscribe functions. |
 | `destroy()` | `void` | Permanently releases animations, plugins, overlay DOM, scroll lock, and listeners. |
 
-Slide mutations are supported while open, except during closing and the guarded removal case above. Do not use the instance after `destroy()`.
+Slide mutations are supported while open, except during closing and the guarded removal case above. During `setSlides()`, the replacement publishes its valid selected slide before navigation requested by renderer cleanup or slide-loading callbacks. A nested replacement or closing discards obsolete navigation. An empty replacement or removal of the final slide closes the gallery even if renderer cleanup or a listener appends slides for the next open, unless superseded by a nested replacement. Do not use the instance after `destroy()`.
 
-Multiple galleries share a reference-counted body scroll lock. Only the topmost open gallery handles global keyboard input, and focus is restored to the original host element after the final gallery closes.
+Multiple galleries share a reference-counted body scroll lock. Opening another gallery in the same document while a lower gallery owns fullscreen first awaits the native exit of that exact overlay. If fullscreen cannot end, `open()` rejects before creating or focusing the new overlay. `close()` or `destroy()` cancels a pending open; admission never exits an unrelated fullscreen element. Only the topmost open gallery handles global keyboard input, and focus is restored to the original host element after the final gallery closes. If navigation or a collection mutation hides or removes a focused slide control, focus returns to the dialog unless the selected content retains it or the application has moved it to another control. Reusing the focused control in custom content also preserves focus through open shadow roots. Controls assigned to slots in open shadow roots retain the browser’s local Tab order, including positive tabindex values. In native details elements at their ordinary tab position, disclosure controls follow the browser’s local tab order and collapsed descendants are skipped. A positive tabindex on the details element itself retains the previous outer ordering policy; its nested native tab order is not guaranteed.
 
-Rendered slides are windowed to at most `2 * preload + 1` entries (or the total slide count). Revisited slides may be rendered again; custom renderers should release resources in `destroy()`. Preloaded videos do not autoplay until active, and inactive iframes load `about:blank` until selected. The active animation automatically becomes `none` when the user prefers reduced motion.
+Rendered slides are windowed to at most `2 * preload + 1` entries (or the total slide count). Revisited slides may be rendered again; custom renderers should release resources in `destroy()`. Preloaded videos do not autoplay until active, and inactive iframes load `about:blank` until selected. Media activates once per visit to a rendered slide; a collection mutation that retains the already-active slide does not resume a manually paused video. The active animation automatically becomes `none` when the user prefers reduced motion. The counter updates without rolling, and the autoplay bar becomes a static playback indicator instead of animated elapsed progress. Restoring motion resumes the current elapsed indicator without restarting the autoplay timer.
 
 ## Events
 
@@ -221,6 +224,8 @@ Rendered slides are windowed to at most `2 * preload + 1` entries (or the total 
 | `flip` | `{ flipH, flipV }` |
 | `autoplay:start` / `autoplay:stop` | no payload |
 | `destroy` | no payload |
+
+Both gallery and plugin `on()` / `once()` handlers are invoked without a receiver. Bind application methods that require `this` before registration and keep the same bound function for `off()`, which compares handler identity.
 
 ## Document ownership
 
@@ -266,7 +271,7 @@ Expose.registerAnimation('instant', {
 })
 ```
 
-Stop animation-owned timers and frames when the signal aborts. A failing custom animation is caught and the gallery restores a stable visual state instead of becoming locked.
+Stop animation-owned timers and frames when the signal aborts. A failing custom animation is caught and the gallery restores a stable visual state instead of becoming locked. If enter fails while still current, the overlay restores its original inline transform, transform origin, filter, clip path, perspective, z-index and transition styles and becomes visible; other application styling and successful custom animations are not reset.
 
 ## Built-in plugins
 

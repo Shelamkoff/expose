@@ -1,4 +1,5 @@
 import { Thumbnails } from '../Thumbnails.js'
+import { createFooterSpace } from '../footerSpace.js'
 
 /**
  * Thumbnails plugin — thumbnail strip at the bottom.
@@ -15,6 +16,7 @@ export function createThumbnails(options = {}) {
   let unsubs = []
   /** @type {import('../Thumbnails.js').Thumbnails | null} */
   let thumbnails = null
+  let footerSpace = null
 
   const width = options.width ?? 60
   const height = options.height ?? 45
@@ -31,30 +33,50 @@ export function createThumbnails(options = {}) {
       unsubs.push(
         context.on('open', () => {
           const overlay = context.getOverlay()
-          if (!overlay) return
+          if (!overlay || !context.isOpen()) return
 
-          thumbnails = new Thumbnails(
-            { goTo: (index) => context.goTo(index) },
+          const strip = new Thumbnails(
+            {
+              goTo: (index) => context.goTo(index),
+              onResize: () => { if (thumbnails === strip) footerSpace?.update() },
+            },
             { thumbnailWidth: width, thumbnailHeight: height, ownerDocument: overlay.ownerDocument },
           )
-          thumbnails.build(context.getSlides())
-          overlay.appendChild(thumbnails.element)
-          // Scrolling needs the mounted strip and thumbnail dimensions.
-          thumbnails.setActive(context.getIndex())
+          thumbnails = strip
+          strip.build(context.getSlides())
+          if (thumbnails !== strip || !context.isOpen() || context.getOverlay() !== overlay) {
+            strip.destroy()
+            return
+          }
+          // Measure the selected thumbnail only after the strip is mounted.
+          overlay.appendChild(strip.element)
+          if (thumbnails === strip && context.isOpen() && context.getOverlay() === overlay) {
+            footerSpace = createFooterSpace(overlay, strip.element, '--expose-thumbnail-space', { observe: false })
+            strip.setActive(context.getIndex())
+          }
         }),
 
-        context.on('slide:change', ({ index }) => {
+        context.on('slide:change', ({ index, slide }) => {
+          // An earlier listener can replace the collection and rebuild the strip.
+          if (index !== context.getIndex() || slide !== context.getSlide()) return
           thumbnails?.setActive(index)
         }),
 
         context.on('slides:change', () => {
-          if (thumbnails && ctx) {
-            thumbnails.build(ctx.getSlides())
-            thumbnails.setActive(ctx.getIndex())
+          const strip = thumbnails
+          const context = ctx
+          if (strip && context) {
+            strip.build(context.getSlides())
+            if (thumbnails === strip && ctx === context && context.isOpen()) {
+              footerSpace?.update()
+              strip.setActive(context.getIndex(), { preserveFocus: true })
+            }
           }
         }),
 
         context.on('close', () => {
+          footerSpace?.destroy()
+          footerSpace = null
           thumbnails?.destroy()
           thumbnails = null
         }),
@@ -64,6 +86,8 @@ export function createThumbnails(options = {}) {
     destroy() {
       unsubs.forEach(fn => fn())
       unsubs = []
+      footerSpace?.destroy()
+      footerSpace = null
       thumbnails?.destroy()
       thumbnails = null
       ctx = null

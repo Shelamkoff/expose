@@ -1,5 +1,22 @@
 import { isToolbarIcon, setToolbarIcon, svgIcon } from './toolbarIcons.js'
 
+function reportToolbarError(message, error) {
+  try {
+    const result = console.error(message, error)
+    if (result === undefined) return
+    const ignore = () => {}
+    try {
+      // Direct native observation works across realms without forwarding an
+      // already-assimilated, unused logging result.
+      Promise.prototype.then.call(result, ignore, ignore)
+    } catch {
+      void Promise.resolve(result).then(ignore, ignore)
+    }
+  } catch {
+    // A failing host logger must not interrupt toolbar recovery.
+  }
+}
+
 /**
  * Toolbar — always-present core component.
  * Plugins register buttons via PluginContext.toolbar.add().
@@ -19,6 +36,7 @@ export class Toolbar {
 
   /** @type {HTMLElement | null} */
   #counterSuffix = null
+  #counterSuffixFormat = ''
 
   /** @type {number} */
   #lastIndex = -1
@@ -35,8 +53,14 @@ export class Toolbar {
   /** @type {Map<string, boolean>} */
   #toggleStates = new Map()
 
+  /** @type {WeakMap<HTMLButtonElement, object>} */
+  #toggleIconUpdates = new WeakMap()
+
   /** @type {Map<string, (slide: import('./types').SlideData) => boolean>} */
   #visibilityRules = new Map()
+
+  /** @type {{ slide: import('./types').SlideData } | null} */
+  #visibilityContext = null
 
   /** @type {Map<string, import('./types').ToolbarButtonConfig>} */
   #buttonConfigs = new Map()
@@ -94,7 +118,7 @@ export class Toolbar {
       || !isToolbarIcon(config.icon) || typeof config.onClick !== 'function') {
       throw new TypeError('Toolbar button requires a non-empty name, an icon, and onClick()')
     }
-    if (this.#buttons.has(config.name)) throw new Error(`Toolbar button "${config.name}" already exists`)
+    if (this.#buttonConfigs.has(config.name)) throw new Error(`Toolbar button "${config.name}" already exists`)
 
     const btn = (this.#el.ownerDocument ?? globalThis.document).createElement('button')
     btn.type = 'button'
@@ -105,9 +129,16 @@ export class Toolbar {
       btn.title = config.title
     }
     btn.setAttribute('aria-label', config.title || config.name)
-    setToolbarIcon(btn, config.icon)
-    if (this.#destroyed || this.#buttons.has(config.name)) throw new Error('Toolbar button owner changed during icon creation')
+    // A factory can unregister this button or replace it before it mounts.
     this.#buttonConfigs.set(config.name, config)
+    try {
+      setToolbarIcon(btn, config.icon)
+    } catch (error) {
+      if (this.#buttonConfigs.get(config.name) === config) this.removeButton(config.name)
+      throw error
+    }
+    if (this.#destroyed) throw new Error('Toolbar button owner changed during icon creation')
+    if (this.#buttonConfigs.get(config.name) !== config) return
 
     if (config.toggle) {
       const active = Boolean(config.active)
@@ -120,16 +151,17 @@ export class Toolbar {
     this.#buttonControllers.set(config.name, controller)
     btn.addEventListener('click', (e) => {
       e.stopPropagation()
-      const reportError = error => {
-        console.error(`Expose: toolbar action "${config.name}" failed`, error)
-      }
+      const reportError = error => reportToolbarError(`Expose: toolbar action "${config.name}" failed`, error)
       try {
         if (config.toggle) {
           this.setToggleState(config.name, !this.#toggleStates.get(config.name))
+          if (controller.signal.aborted) return
         }
         const result = config.onClick()
-        if (result && typeof result.then === 'function') {
-          Promise.resolve(result).catch(reportError)
+        if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
+          // Let native promise resolution read then once, and discard fulfillment
+          // values rather than propagating them into another promise.
+          void Promise.resolve(result).then(() => {}, reportError)
         }
       } catch (error) {
         reportError(error)
@@ -140,6 +172,11 @@ export class Toolbar {
 
     if (config.visible) {
       this.#visibilityRules.set(config.name, config.visible)
+      if (this.#visibilityContext) {
+        this.#applyVisibility(config.name, config.visible, this.#visibilityContext)
+        // The predicate may have retired this toolbar or replaced the button.
+        if (this.#buttons.get(config.name) !== btn) return
+      }
     }
 
     this.#el.appendChild(btn)
@@ -151,15 +188,13 @@ export class Toolbar {
    */
   removeButton(name) {
     const btn = this.#buttons.get(name)
-    if (btn) {
-      this.#buttonControllers.get(name)?.abort()
-      this.#buttonControllers.delete(name)
-      btn.remove()
-      this.#buttons.delete(name)
-      this.#toggleStates.delete(name)
-      this.#visibilityRules.delete(name)
-      this.#buttonConfigs.delete(name)
-    }
+    this.#buttonControllers.get(name)?.abort()
+    this.#buttonControllers.delete(name)
+    this.#buttons.delete(name)
+    this.#toggleStates.delete(name)
+    this.#visibilityRules.delete(name)
+    this.#buttonConfigs.delete(name)
+    btn?.remove()
   }
 
   /**
@@ -186,7 +221,7 @@ export class Toolbar {
     }
 
     const prefix = format.slice(0, currentPosition).replaceAll('{total}', String(total))
-    const suffix = format.slice(currentPosition + currentMarker.length).replaceAll('{total}', String(total))
+    this.#counterSuffixFormat = format.slice(currentPosition + currentMarker.length).replaceAll('{total}', String(total))
 
     // First render — build structure
     if (this.#lastIndex === -1) {
@@ -200,7 +235,7 @@ export class Toolbar {
       this.#counterNum.textContent = String(num)
 
       this.#counterSuffix = (this.#el.ownerDocument ?? globalThis.document).createElement('span')
-      this.#counterSuffix.textContent = suffix
+      this.#syncCounterSuffix()
 
       this.#counterEl.appendChild(this.#counterPrefix)
       this.#counterEl.appendChild(this.#counterNum)
@@ -215,8 +250,22 @@ export class Toolbar {
     if (this.#counterPrefix) {
       this.#counterPrefix.textContent = prefix
     }
-    if (this.#counterSuffix) {
-      this.#counterSuffix.textContent = suffix
+    this.#syncCounterSuffix()
+
+    const view = this.#el.ownerDocument?.defaultView ?? globalThis
+    if (view.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      this.#counterAnimId++
+      if (this.#counterTimer !== null) view.clearTimeout(this.#counterTimer)
+      this.#counterTimer = null
+      this.#lastIndex = current
+      if (this.#counterNum) {
+        this.#counterNum.textContent = String(num)
+        this.#syncCounterSuffix()
+        this.#counterNum.style.transition = 'none'
+        this.#counterNum.style.transform = ''
+        this.#counterNum.style.opacity = ''
+      }
+      return
     }
 
     // Same index: update total text without animating the current number.
@@ -244,6 +293,7 @@ export class Toolbar {
       // Swap number, position at entry
       el.style.transition = 'none'
       el.textContent = String(num)
+      this.#syncCounterSuffix()
       el.style.transform = 'translateY(100%)'
 
       // Force reflow, then phase 2: roll in
@@ -252,6 +302,12 @@ export class Toolbar {
       el.style.transform = ''
       el.style.opacity = ''
     }, dur)
+  }
+
+  #syncCounterSuffix() {
+    if (this.#counterSuffix && this.#counterNum) {
+      this.#counterSuffix.textContent = this.#counterSuffixFormat.replaceAll('{current}', this.#counterNum.textContent)
+    }
   }
 
   /**
@@ -263,13 +319,21 @@ export class Toolbar {
     this.#toggleStates.set(name, active)
     const btn = this.#buttons.get(name)
     const config = this.#buttonConfigs.get(name)
+    const update = {}
     if (btn) {
+      this.#toggleIconUpdates.set(btn, update)
       btn.classList.toggle('expose__toolbar-btn--active', active)
       if (config?.toggle) btn.setAttribute('aria-pressed', String(active))
     }
     if (config?.onStateChange) {
       const newIcon = config.onStateChange(active)
-      if (newIcon && btn && this.#buttons.get(name) === btn) setToolbarIcon(btn, newIcon)
+      // A newer state notification (even for the same boolean value) owns
+      // the icon. The callback and returned element factory can both reenter.
+      if (newIcon && btn) {
+        const isCurrent = () => this.#buttons.get(name) === btn
+          && this.#toggleIconUpdates.get(btn) === update
+        if (isCurrent()) setToolbarIcon(btn, newIcon, isCurrent)
+      }
     }
   }
 
@@ -278,15 +342,25 @@ export class Toolbar {
    * @param {import('./types').SlideData} slide
    */
   updateVisibility(slide) {
-    for (const [name, rule] of this.#visibilityRules) {
-      const btn = this.#buttons.get(name)
-      if (!btn) continue
-      try {
-        btn.style.display = rule(slide) ? '' : 'none'
-      } catch (error) {
-        btn.style.display = 'none'
-        console.error(`Expose: toolbar visibility rule "${name}" failed`, error)
-      }
+    const context = this.#visibilityContext = { slide }
+    // A button added by a predicate has already evaluated its own rule.
+    for (const [name, rule] of [...this.#visibilityRules]) {
+      if (this.#visibilityContext !== context) return
+      if (this.#visibilityRules.get(name) === rule) this.#applyVisibility(name, rule, context)
+    }
+  }
+
+  #applyVisibility(name, rule, context) {
+    const btn = this.#buttons.get(name)
+    if (!btn) return
+    let visible = false
+    try {
+      visible = rule(context.slide)
+    } catch (error) {
+      reportToolbarError(`Expose: toolbar visibility rule "${name}" failed`, error)
+    }
+    if (this.#visibilityContext === context && this.#buttons.get(name) === btn) {
+      btn.style.display = visible ? '' : 'none'
     }
   }
 
@@ -301,6 +375,7 @@ export class Toolbar {
     this.#counterTimer = null
     this.#buttons.clear()
     this.#toggleStates.clear()
+    this.#visibilityContext = null
     this.#visibilityRules.clear()
     this.#buttonConfigs.clear()
     this.#counterEl = null

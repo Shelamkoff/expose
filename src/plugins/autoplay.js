@@ -1,4 +1,5 @@
 import { svgIcon } from '../toolbarIcons.js'
+const MAX_DELAY = 2_147_483_647
 const ICONS = {
   play: svgIcon([["path",{"d":"M7 4v16l13 -8l-13 -8"}]], 20, true),
   pause: svgIcon([["path",{"d":"M6 6a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v12a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1l0 -12"}],["path",{"d":"M14 6a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v12a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1l0 -12"}]], 20, true),
@@ -16,15 +17,63 @@ export function createAutoplay(options = {}) {
   let ctx = null
   /** @type {Array<() => void>} */
   let unsubs = []
-  /** @type {{ host: Pick<typeof globalThis, 'clearTimeout'>, id: ReturnType<typeof setTimeout> | null } | null} */
-  let pending = null
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let timer = null
+  let timerHost = globalThis
   let active = false
+  let destroying = false
+  let session = 0
+  let navigating = null
+  let scheduleId = 0
+  let cycleStartedAt = null
   /** @type {HTMLElement | null} */
   let bar = null
+  let removeMotionListener = null
 
   const interval = options.interval ?? 3000
   if (!Number.isFinite(interval) || interval <= 0) {
     throw new RangeError('Expose autoplay interval must be a positive number')
+  }
+
+  function timerNow() {
+    return (timerHost.performance ?? globalThis.performance).now()
+  }
+
+  function alignBar(target) {
+    // CSS can recreate the animation after a live reduced-motion change,
+    // but that must not recreate or extend the authoritative timer.
+    const elapsed = cycleStartedAt === null ? 0 : Math.min(interval, Math.max(0, timerNow() - cycleStartedAt))
+    target.style.animationDelay = `-${elapsed}ms`
+  }
+
+  function observeMotion(context, element) {
+    let cleanup
+    try {
+      const preference = element.ownerDocument?.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)')
+      if (typeof preference?.addEventListener !== 'function' || typeof preference.removeEventListener !== 'function') return
+      const current = () => ctx === context && bar === element && active && context.isOpen()
+      const onChange = () => {
+        if (!current() || preference.matches || !current()) return
+        alignBar(element)
+      }
+      cleanup = () => preference.removeEventListener('change', onChange)
+      removeMotionListener = cleanup
+      preference.addEventListener('change', onChange)
+      // Host reentry may retire the element during registration.
+      if (removeMotionListener !== cleanup) cleanup()
+    } catch {
+      if (removeMotionListener === cleanup) removeMotionListener = null
+      try { cleanup?.() } catch { /* Optional visual synchronization. */ }
+    }
+  }
+
+  function removeBar() {
+    const retired = bar
+    const cleanup = removeMotionListener
+    bar = null
+    removeMotionListener = null
+    try { cleanup?.() } catch { /* Do not strand the gallery on optional visual cleanup. */ }
+    retired?.remove()
   }
 
   function showBar() {
@@ -33,6 +82,7 @@ export function createAutoplay(options = {}) {
     bar.style.animationDuration = interval + 'ms'
     bar.classList.remove('expose__autoplay-bar--active')
     void bar.offsetWidth
+    alignBar(bar)
     bar.classList.add('expose__autoplay-bar--active')
   }
 
@@ -42,10 +92,13 @@ export function createAutoplay(options = {}) {
     bar.style.display = 'none'
   }
 
-  function cancelStep() {
-    const step = pending
-    pending = null
-    if (step?.id != null) step.host.clearTimeout(step.id)
+  function restartBar() {
+    if (!bar || !active) return
+    bar.classList.remove('expose__autoplay-bar--active')
+    void bar.offsetWidth
+    bar.style.animationDuration = interval + 'ms'
+    alignBar(bar)
+    bar.classList.add('expose__autoplay-bar--active')
   }
 
   function syncInactiveUi() {
@@ -59,6 +112,7 @@ export function createAutoplay(options = {}) {
   }
 
   function start() {
+    if (destroying) return false
     if (!ctx?.isOpen() || isAtEnd(ctx)) {
       stop()
       return false
@@ -66,7 +120,16 @@ export function createAutoplay(options = {}) {
     if (active) return true
     active = true
     const c = ctx
-    schedule(c)
+    try {
+      schedule(c)
+    } catch (error) {
+      // A failed start must not claim playback without a timer.
+      active = false
+      cycleStartedAt = null
+      session++
+      syncInactiveUi()
+      throw error
+    }
     c.toolbar.setToggleState('autoplay', true)
     showBar()
     c.emit('autoplay:start')
@@ -79,7 +142,12 @@ export function createAutoplay(options = {}) {
       return false
     }
     active = false
-    cancelStep()
+    cycleStartedAt = null
+    session++
+    if (timer !== null) {
+      timerHost.clearTimeout(timer)
+      timer = null
+    }
     ctx?.toolbar.setToggleState('autoplay', false)
     hideBar()
     ctx?.emit('autoplay:stop')
@@ -91,41 +159,78 @@ export function createAutoplay(options = {}) {
     else start()
   }
 
-  /** @param {import('../types').PluginContext} context
-   * @param {number} [remaining]
-   */
-  function schedule(context, remaining = interval) {
-    cancelStep()
+  function reportFailure(message, error) {
+    try { void Promise.resolve(console.error(message, error)).then(() => {}, () => {}) }
+    catch { /* Logging must not interrupt playback cleanup. */ }
+  }
+
+  function reportTimerFailure(error, scheduledSession) {
+    if (session !== scheduledSession || !active) return
+    stop()
+    reportFailure('Expose: autoplay timer failed', error)
+  }
+
+  function reschedule(context) {
+    const scheduledSession = session
+    try {
+      schedule(context)
+    } catch (error) {
+      reportTimerFailure(error, scheduledSession)
+    }
+  }
+
+  /** @param {import('../types').PluginContext} context */
+  function schedule(context) {
+    // A slide change replaces the timer without ending pending navigation.
+    const scheduledSession = session
+    const id = ++scheduleId
+    if (timer !== null) timerHost.clearTimeout(timer)
+    timer = null
     if (!active) return
-    const host = context.getOverlay?.()?.ownerDocument?.defaultView ?? context.options?.ownerDocument?.defaultView ?? globalThis
-    // Keep ownership through next(). A stopped session may finish after a restart.
-    const step = { host, id: /** @type {ReturnType<typeof setTimeout> | null} */ (null) }
-    pending = step
-    // A native timer converts delays above the signed 32-bit limit to near zero.
-    const delay = Math.min(remaining, 2147483647)
-    step.id = host.setTimeout(async () => {
-      if (pending !== step) return
-      step.id = null
-      if (!active || !context.isOpen()) return
-      if (remaining > delay) {
-        schedule(context, remaining - delay)
-        return
+    timerHost = context.getOverlay?.()?.ownerDocument?.defaultView ?? context.options?.ownerDocument?.defaultView ?? globalThis
+    // Native timers wrap longer intervals. Account for time spent in
+    // background tabs before scheduling the final part of the wait.
+    cycleStartedAt = timerNow()
+    const deadline = interval > MAX_DELAY ? cycleStartedAt + interval : null
+    const advance = async () => {
+      if (session !== scheduledSession || id !== scheduleId) return
+      if (deadline !== null) {
+        const remaining = deadline - timerNow()
+        if (remaining > 0) {
+          timer = null
+          try {
+            timer = timerHost.setTimeout(advance, Math.min(remaining, MAX_DELAY))
+          } catch (error) {
+            reportTimerFailure(error, scheduledSession)
+          }
+          return
+        }
       }
+      timer = null
+      if (!active || !context.isOpen()) return
+      if (navigating?.session === scheduledSession) return
       if (isAtEnd(context)) {
         stop()
         return
       }
+      const navigation = { session: scheduledSession }
+      navigating = navigation
       try {
         await context.next()
       } catch (error) {
-        if (pending === step) stop()
-        try { console.error('Expose: autoplay navigation failed', error) } catch {}
+        // Navigation can settle after a stop, close or restart.
+        if (session !== scheduledSession) return
+        stop()
+        reportFailure('Expose: autoplay navigation failed', error)
         return
+      } finally {
+        if (navigating === navigation) navigating = null
       }
-      if (pending !== step) return
-      schedule(context)
-      showBar()
-    }, delay)
+      if (session !== scheduledSession || !active) return
+      if (isAtEnd(context)) stop()
+      else if (timer === null) reschedule(context)
+    }
+    timer = timerHost.setTimeout(advance, Math.min(interval, MAX_DELAY))
   }
 
   return {
@@ -143,48 +248,66 @@ export function createAutoplay(options = {}) {
         onStateChange: (isActive) => isActive ? ICONS.pause : ICONS.play,
       })
 
-      const onSlidesChanged = () => {
-        if (!active) return
-        if (isAtEnd(context)) {
-          stop()
-          return
-        }
-        // A slide event can arrive before the current navigation settles.
-        if (pending?.id === null) return
-        schedule(context)
-        showBar()
-      }
-
       unsubs.push(
         context.on('open', () => {
           const overlay = context.getOverlay()
           if (!overlay) return
 
-          bar = (overlay.ownerDocument ?? globalThis.document).createElement('div')
-          bar.className = 'expose__autoplay-bar'
-          bar.style.display = 'none'
-          overlay.appendChild(bar)
+          const element = (overlay.ownerDocument ?? globalThis.document).createElement('div')
+          bar = element
+          element.className = 'expose__autoplay-bar'
+          element.style.display = 'none'
+          overlay.appendChild(element)
+          if (ctx !== context || bar !== element) return
+          observeMotion(context, element)
+          if (bar === element && active) showBar()
         }),
 
-        context.on('slide:change', onSlidesChanged),
-        context.on('slides:change', onSlidesChanged),
+        context.on('slide:change', () => {
+          if (!active || navigating?.session === session) return
+          if (isAtEnd(context)) {
+            stop()
+            return
+          }
+          reschedule(context)
+          restartBar()
+        }),
+
+        context.on('slides:change', () => {
+          if (!active) return
+          if (isAtEnd(context)) {
+            stop()
+            return
+          }
+          reschedule(context)
+          restartBar()
+        }),
 
         context.on('close', () => {
-          stop()
-          bar?.remove()
-          bar = null
+          try { stop() } finally { removeBar() }
         }),
       )
     },
 
     destroy() {
-      stop()
-      unsubs.forEach(fn => fn())
-      unsubs = []
-      bar?.remove()
-      bar = null
-      ctx?.toolbar.remove('autoplay')
-      ctx = null
+      if (!ctx || destroying) return
+      // stop() dispatches synchronously. An observer must not reopen this
+      // installation while its timer, toolbar and listeners are retiring.
+      destroying = true
+      try {
+        try {
+          stop()
+        } finally {
+          unsubs.forEach(fn => fn())
+          unsubs = []
+          removeBar()
+          ctx.toolbar.remove('autoplay')
+        }
+      } finally {
+        ctx = null
+        timerHost = globalThis
+        destroying = false
+      }
     },
 
     start,

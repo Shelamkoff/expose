@@ -27,20 +27,30 @@ export function createDownload() {
   let ctx = null
   /** @type {AbortController | null} */
   let request = null
+  let closing = false
   /** @type {Array<() => void>} */
   let unsubs = []
 
   function abortRequest() {
     const previous = request
     request = null
-    previous?.abort()
+    if (!previous) return
+    closing = true
+    try { previous.abort() } finally { closing = false }
+  }
+
+  /** @param {import('../types').PluginContext} context @param {import('../types').SlideData} slide */
+  function canDownload(context, slide) {
+    if (slide.download) return true
+    const type = context.resolveType(slide.src)
+    return type === 'image' || type === 'video'
   }
 
   async function download() {
     const owner = ctx
-    if (!owner || owner.isOpen?.() === false) return
+    if (closing || !owner || owner.isOpen?.() === false) return
     const slide = owner.getSlide()
-    if (!slide) return
+    if (!slide || !canDownload(owner, slide)) return
 
     const document = owner.getOverlay?.()?.ownerDocument ?? owner.options?.ownerDocument ?? globalThis.document
     const view = document?.defaultView ?? globalThis
@@ -61,8 +71,11 @@ export function createDownload() {
       previous?.abort()
       if (!isCurrent()) return
       const response = await view.fetch(url, { signal })
-      if (!isCurrent()) return
-      if (!response.ok) throw new Error(`Download failed with HTTP ${response.status}`)
+      if (!isCurrent() || !response.ok) {
+        void response.body?.cancel().catch(() => {})
+        if (!isCurrent()) return
+        throw new Error(`Download failed with HTTP ${response.status}`)
+      }
       const blob = await response.blob()
       if (!isCurrent()) return
       blobUrl = view.URL.createObjectURL(blob)
@@ -71,9 +84,12 @@ export function createDownload() {
       a.href = blobUrl
       const ext = MIME_EXT[blob.type] || ''
       a.download = 'image' + ext
-      document.body.appendChild(a)
-      try { if (isCurrent()) a.click() }
-      finally { a.remove() }
+      try {
+        document.body.appendChild(a)
+        if (isCurrent()) a.click()
+      } finally {
+        a.remove()
+      }
     } catch (error) {
       if (isCurrent()) view.open?.(url, '_blank', 'noopener')
     } finally {
@@ -92,11 +108,7 @@ export function createDownload() {
         name: 'download',
         icon: ICON,
         title: 'Download',
-        visible: (slide) => {
-          return !!slide.download
-            || context.resolveType(slide.src) === 'image'
-            || context.resolveType(slide.src) === 'video'
-        },
+        visible: slide => canDownload(context, slide),
         onClick: () => download(),
       })
       unsubs.push(context.on('close', abortRequest))

@@ -57,6 +57,66 @@ async function exerciseBuiltInAnimations() {
   return animations.length
 }
 
+async function exerciseShadowFocusReturn() {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const gallery = new Expose(slides, { animation: 'none' })
+  const nested = new Expose(slides, { animation: 'none' })
+  function addTrigger(parent) {
+    const inner = document.createElement('div')
+    parent.attachShadow({ mode: 'open' }).append(inner)
+    const button = document.createElement('button')
+    inner.attachShadow({ mode: 'open' }).append(button)
+    button.focus()
+    return button
+  }
+  try {
+    const trigger = addTrigger(host)
+    await gallery.open()
+    const control = document.createElement('div')
+    document.querySelector('.expose').append(control)
+    const nestedTrigger = addTrigger(control)
+    await nested.open()
+    await nested.close()
+    assert(nestedTrigger.matches(':focus'), 'Closing the top gallery lost focus inside the lower shadow tree')
+    await gallery.close()
+    assert(trigger.matches(':focus'), 'Closing the gallery lost its original shadow trigger')
+
+    host.tabIndex = 0
+    await gallery.open()
+    trigger.disabled = true
+    await gallery.close()
+    assert(document.activeElement === host, 'A disabled shadow trigger prevented focus returning to its host')
+
+    const component = host.shadowRoot.appendChild(document.createElement('div'))
+    const shadow = component.attachShadow({ mode: 'open', delegatesFocus: true })
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('tabindex', '0')
+    shadow.append(svg)
+    svg.focus()
+    await gallery.open()
+    await gallery.close()
+    assert(shadow.activeElement === svg, 'Closing the gallery lost the SVG trigger')
+
+    await gallery.open()
+    const replacement = document.createElement('button')
+    svg.replaceWith(replacement)
+    await gallery.close()
+    assert(replacement.matches(':focus'), 'The shadow host did not delegate focus to the replacement')
+
+    await gallery.open()
+    const frame = host.shadowRoot.appendChild(document.createElement('iframe'))
+    frame.contentDocument.body.append(replacement)
+    const local = shadow.appendChild(document.createElement('button'))
+    await gallery.close()
+    assert(local.matches(':focus'), 'Focus followed an adopted trigger into a different document')
+  } finally {
+    nested.destroy()
+    gallery.destroy()
+    host.remove()
+  }
+}
+
 async function exerciseInterruptedInitialFocus(action) {
   const trigger = document.querySelector('#focus-origin')
   const scrolling = () => getComputedStyle(document.documentElement).overflow
@@ -202,6 +262,217 @@ async function exerciseFailedMotionReporting(action) {
   }
 }
 
+async function exerciseToolbarRegistrations(slides) {
+  let toolbar
+  let other
+  const actions = new Expose(slides, {
+    animation: 'none',
+    plugins: [
+      { name: 'actions', install(context) { toolbar = context.toolbar } },
+      { name: 'other', install(context) { other = context.toolbar } },
+    ],
+  })
+  try {
+    await actions.open()
+    const button = name => document.querySelector('[data-name="' + name + '"]')
+    let checks = 0
+    toolbar.add({
+      name: 'on-first', icon: '1', onClick() {},
+      visible(slide) { checks++; return slide === slides[0] },
+    })
+    toolbar.add({ name: 'on-second', icon: '2', onClick() {}, visible: slide => slide === slides[1] })
+    assert(getComputedStyle(button('on-second')).display === 'none', 'late registration exposed an inapplicable action')
+    assert(getComputedStyle(button('on-first')).display !== 'none' && checks === 1,
+      'registration skipped its visibility predicate or reran unrelated predicates')
+    await actions.goTo(1)
+    assert(getComputedStyle(button('on-first')).display === 'none' && getComputedStyle(button('on-second')).display !== 'none',
+      'late actions did not follow navigation')
+    await actions.close()
+    await actions.open(0)
+    assert(getComputedStyle(button('on-first')).display !== 'none' && getComputedStyle(button('on-second')).display === 'none',
+      'reopened actions lost their visibility rules')
+    const iconError = new Error('icon unavailable')
+    let failure
+    try {
+      toolbar.add({ name: 'retry', icon() { throw iconError }, onClick() {} })
+    } catch (error) { failure = error }
+    assert(failure === iconError, 'toolbar did not propagate the original factory error')
+    toolbar.add({ name: 'retry', icon: 'R', onClick() {} })
+    await actions.close()
+    await actions.open()
+    assert(document.querySelector('[data-name="retry"]')?.textContent === 'R',
+      'failed registration prevented retry across open cycles')
+    const calls = []
+    toolbar.add({
+      name: 'toggle', icon: 'T', toggle: true,
+      onStateChange() {
+        toolbar.remove('toggle')
+        toolbar.add({ name: 'toggle', icon: 'N', onClick() { calls.push('new') } })
+      },
+      onClick() { calls.push('old') },
+    })
+    document.querySelector('[data-name="toggle"]').click()
+    document.querySelector('[data-name="toggle"]').click()
+    assert(calls.join() === 'new', 'a button removed by onStateChange still handled the click')
+    for (const stage of ['callback', 'factory']) {
+      for (const latest of [false, true]) {
+        const name = `reentrant-${stage}-${latest}`
+        let nested = false
+        const notifications = []
+        const icon = label => doc => {
+          const element = doc.createElement('span')
+          element.textContent = label
+          return element
+        }
+        toolbar.add({
+          name, toggle: true, icon: icon('initial'), onClick() {},
+          onStateChange(active) {
+            notifications.push(active)
+            if (nested) return icon('latest')
+            nested = true
+            if (stage === 'callback') {
+              toolbar.setToggleState(name, latest)
+              return icon('obsolete')
+            }
+            return doc => {
+              toolbar.setToggleState(name, latest)
+              return icon('obsolete')(doc)
+            }
+          },
+        })
+        toolbar.setToggleState(name, true)
+        const current = button(name)
+        assert(current.getAttribute('aria-pressed') === String(latest)
+          && current.classList.contains('expose__toolbar-btn--active') === latest
+          && current.textContent === 'latest' && notifications.join() === [true, latest].join(),
+        `A stale ${stage} icon overwrote the latest toggle appearance (${latest})`)
+        toolbar.setToggleState(name, latest)
+        assert(notifications.join() === [true, latest, latest].join() && current.textContent === 'latest',
+          'A repeated explicit toggle state stopped updating its icon')
+        toolbar.remove(name)
+      }
+    }
+    toolbar.add({
+      name: 'replace-toggle', toggle: true, icon: 'initial', onClick() {},
+      onStateChange() {
+        return doc => {
+          toolbar.remove('replace-toggle')
+          toolbar.add({ name: 'replace-toggle', icon: 'replacement', onClick() {} })
+          const stale = doc.createElement('span')
+          stale.textContent = 'obsolete'
+          return stale
+        }
+      },
+    })
+    const retiredToggle = button('replace-toggle')
+    toolbar.setToggleState('replace-toggle', true)
+    assert(!retiredToggle.isConnected && retiredToggle.textContent === 'initial'
+      && button('replace-toggle').textContent === 'replacement',
+    'A retired icon factory still changed its former button or its replacement')
+    toolbar.add({
+      name: 'cancel',
+      icon(doc) {
+        toolbar.remove('cancel')
+        return doc.createElement('span')
+      },
+      onClick() {},
+    })
+    assert(!document.querySelector('[data-name="cancel"]'), 'an unregistered button was mounted by its icon factory')
+    toolbar.add({ name: 'cancel', icon: 'C', onClick() {} })
+    assert(document.querySelector('[data-name="cancel"]')?.textContent === 'C', 'cancelled button blocked reuse')
+    let creates = 0
+    toolbar.add({
+      name: 'replace',
+      icon(doc) {
+        if (++creates === 2) {
+          toolbar.remove('replace')
+          toolbar.add({ name: 'replace', icon: '2', onClick() {} })
+        }
+        return doc.createElement('span')
+      },
+      onClick() {},
+    })
+    await actions.close()
+    await actions.open()
+    const replacements = document.querySelectorAll('[data-name="replace"]')
+    assert(replacements.length === 1 && replacements[0].textContent === '2',
+      'opening a gallery mounted a replacement twice')
+    let duplicate
+    try {
+      toolbar.add({
+        name: 'shared', icon: 'A', onClick() {},
+        get title() {
+          other.add({ name: 'shared', icon: 'B', onClick() {} })
+          return 'A'
+        },
+      })
+    } catch (error) { duplicate = error }
+    assert(duplicate instanceof Error, 'a duplicate name was accepted after reading the button options')
+    toolbar.remove('shared')
+    assert(document.querySelector('[data-name="shared"]')?.textContent === 'B',
+      'rollback removed the registration of another plugin')
+  } finally {
+    actions.destroy()
+  }
+}
+
+async function exerciseRetiredPluginCallbacks() {
+  let cases = 0
+  for (const event of ['open', 'close', 'custom:work']) {
+    for (const initiator of ['host', 'plugin']) {
+      const opener = document.createElement('button')
+      opener.textContent = 'Open gallery'
+      document.body.append(opener)
+      opener.focus()
+      const calls = [], owned = []
+      let captured, publish
+      const gallery = new Expose([{ src: doc => doc.createElement('article') }], { animation: 'none', preload: 0 })
+      const destroy = () => { calls.push('destroy request'); gallery.destroy() }
+      const addResource = kind => {
+        calls.push(kind)
+        const element = document.createElement('span')
+        document.body.append(element)
+        owned.push(element)
+      }
+      try {
+        if (initiator === 'host') gallery.on(event, destroy)
+        gallery.use({
+          name: 'retired-observer',
+          install(context) {
+            captured = context
+            if (initiator === 'plugin') context.on(event, destroy)
+            context.on(event, () => addResource('retired on'))
+            context.once(event, () => addResource('retired once'))
+            context.on('destroy', () => calls.push('destroy event'))
+          },
+          destroy() {
+            calls.push('plugin destroy')
+            for (const element of owned) element.remove()
+            owned.length = 0
+          },
+        })
+        gallery.use({ name: 'publisher', install(context) { publish = context.emit } })
+        if (event === 'open') await gallery.open()
+        else if (event === 'close') { await gallery.open(); await gallery.close() }
+        else publish(event)
+        assert(calls.join(',') === 'destroy request,destroy event,plugin destroy',
+          `${event}/${initiator}: retired plugin callback ran: ${calls}`)
+        assert(!owned.length && !gallery.isOpen() && !document.querySelector('.expose'), `${event}/${initiator}: retired plugin leaked resources`)
+        assert(document.activeElement === opener && !document.documentElement.classList.contains('expose-noscroll'),
+          `${event}/${initiator}: focus or scroll ownership was lost`)
+        let revoked = false
+        try { captured.on('later', () => {}) } catch { revoked = true }
+        assert(revoked, `${event}/${initiator}: plugin context was not revoked`)
+        cases++
+      } finally {
+        for (const element of owned) element.remove()
+        gallery.destroy(); opener.remove()
+      }
+    }
+  }
+  return cases
+}
+
 async function run() {
   const baselineListeners = activeDocumentListeners()
 
@@ -282,11 +553,47 @@ async function run() {
   assert(highMinImage.style.transform.includes('translate3d(25px'),
     'zoomMin > 1 should permit panning an image larger than its viewport')
   minPointer('pointerup', 75)
+  const beforeIndependentClicks = highMinImage.style.transform
   highMinContainer.dispatchEvent(new MouseEvent('click', { clientX: 50, clientY: 50, bubbles: true }))
   highMinContainer.dispatchEvent(new MouseEvent('click', { clientX: 50, clientY: 50, bubbles: true }))
+  assert(highMinZoom.getScale() === 2 && highMinImage.style.transform === beforeIndependentClicks,
+    'independent clicks must not change the configured minimum or pan')
+  highMinContainer.dispatchEvent(new MouseEvent('dblclick', { clientX: 50, clientY: 50, detail: 2, button: 0, bubbles: true }))
   assert(highMinZoom.getScale() === 2.5, 'double-click zoom ignored a configured minimum at 2x')
   highMinZoom.destroy()
   highMinContainer.remove()
+
+  // Test actual viewport geometry under the transform plugin's 2D wrapper.
+  const panContainer = document.createElement('div')
+  panContainer.style.cssText = 'position:fixed;left:100px;top:100px;width:100px;height:100px;overflow:hidden'
+  const transformWrapper = panContainer.appendChild(document.createElement('div'))
+  transformWrapper.className = 'expose__slide-transform'
+  transformWrapper.style.cssText = 'width:100px;height:100px;transition:none;transform:rotate(90deg)'
+  const panImage = transformWrapper.appendChild(document.createElement('img'))
+  panImage.className = 'expose__image'
+  panImage.src = pixel
+  panImage.style.cssText = 'width:100px;height:100px;max-width:none;max-height:none;transition:none'
+  document.body.appendChild(panContainer)
+  panContainer.setPointerCapture = () => {}
+  panContainer.hasPointerCapture = () => false
+  const panZoom = new ZoomManager({ emit() {} }, { zoomMin: 2, zoomMax: 4 })
+  try {
+    for (const transform of ['rotate(90deg)', 'scaleX(-1)', 'rotate(90deg) scaleX(-1)']) {
+      transformWrapper.style.transform = transform
+      panZoom.attach(panContainer)
+      panZoom.reset()
+      const before = panImage.getBoundingClientRect()
+      const panPointer = (type, x) => panContainer.dispatchEvent(new PointerEvent(type, {
+        pointerId: 7, pointerType: 'touch', isPrimary: true, button: 0, clientX: x, clientY: 150,
+      }))
+      panPointer('pointerdown', 150)
+      panPointer('pointermove', 175)
+      panPointer('pointerup', 175)
+      const after = panImage.getBoundingClientRect()
+      assert(Math.abs(after.left - before.left - 25) < 0.1 && Math.abs(after.top - before.top) < 0.1,
+        'panning did not follow viewport x-axis under ' + transform)
+    }
+  } finally { panZoom.destroy(); panContainer.remove() }
 
   const persistentPlugin = {
     name: 'persistent-button',
@@ -313,6 +620,25 @@ async function run() {
   await gallery.close()
   gallery.destroy()
 
+  await exerciseToolbarRegistrations(slides)
+
+  const { createThumbnails } = await import('../../src/plugins/index.js')
+  const thumbGallery = new Expose(slides, { animation: 'none', plugins: [createThumbnails()] })
+  try {
+    await thumbGallery.open(1)
+    const thumbs = () => document.querySelectorAll('.expose__thumb')
+    thumbs()[1].focus()
+    const appended = { src: pixel, alt: 'Appended image' }
+    thumbGallery.addSlide(appended)
+    assert(document.activeElement === thumbs()[1], 'append moved keyboard focus out of the thumbnail strip')
+    thumbGallery.removeSlide(0)
+    assert(document.activeElement === thumbs()[0], 'removing an earlier slide lost the focused thumbnail')
+    thumbGallery.setSlides([appended, slides[2], slides[1]])
+    assert(document.activeElement === thumbs()[2], 'reordering slides changed the focused thumbnail destination')
+    thumbGallery.removeSlide(2)
+    assert(document.activeElement === thumbs()[1], 'removing the focused slide did not focus the nearest thumbnail')
+  } finally { thumbGallery.destroy() }
+
   const dynamic = new Expose([slides[0]], { animation: 'none', toolbar: ['counter'] })
   await dynamic.open()
   assert(!document.querySelector('.expose__nav'), 'single-slide gallery rendered navigation')
@@ -325,6 +651,160 @@ async function run() {
   await new Promise(resolve => setTimeout(resolve, 0))
   assert(!dynamic.isOpen(), 'empty slide replacement did not close the gallery')
   dynamic.destroy()
+
+  for (const preload of [0, 1]) {
+    let gallery, cleanups = 0
+    const host = document.querySelector('#focus-origin')
+    const appended = { src: pixel, alt: 'Replenished' }
+    const retired = {
+      src: doc => ({
+        element: doc.createElement('button'),
+        destroy() {
+          cleanups++
+          gallery.addSlide(appended)
+        },
+      }),
+    }
+    gallery = new Expose([retired, slides[1]], { animation: 'none', preload, loop: false })
+    try {
+      host.focus()
+      await gallery.open()
+      document.querySelector('.expose__slide button').focus()
+      gallery.setSlides([])
+      await new Promise(resolve => setTimeout(resolve, 0))
+      assert(cleanups === 1, 'empty replacement did not release its retired renderer exactly once')
+      assert(!gallery.isOpen() && !document.querySelector('.expose'), 'cleanup append bypassed empty replacement close')
+      assert(document.activeElement === host, 'empty replacement lost host focus')
+      assert(gallery.getSlides().length === 1 && gallery.getSlides()[0] === appended, 'empty replacement discarded appended slide')
+      await gallery.open()
+      assert(gallery.getSlide() === appended && document.querySelector('.expose__slide img[alt="Replenished"]'),
+        'next open could not select the appended slide')
+    } finally { gallery.destroy() }
+  }
+
+  for (const preload of [0, 1]) {
+    for (const appendFrom of ['cleanup', 'event', 'none']) {
+      let gallery, cleanups = 0, rendered = 0, released = 0
+      const host = document.querySelector('#focus-origin')
+      const appended = { caption: 'Replenished', src: doc => {
+        rendered++
+        const element = doc.createElement('button')
+        element.textContent = 'New slide'
+        return { element, destroy() { released++ } }
+      } }
+      const retired = { src: doc => ({ element: doc.createElement('button'), destroy() {
+        cleanups++
+        if (appendFrom === 'cleanup') gallery.addSlide(appended)
+      } }) }
+      gallery = new Expose([retired], { animation: 'none', preload, loop: false })
+      const events = []
+      gallery.on('slide:change', ({ slide }) => events.push(['slide', slide]))
+      gallery.on('slides:change', ({ slides }) => {
+        events.push(['slides', slides, gallery.getSlides()])
+        if (appendFrom === 'event' && !slides.length) gallery.addSlide(appended)
+      })
+      gallery.on('close', () => events.push(['close']))
+      gallery.on('close:complete', () => events.push(['complete']))
+      try {
+        host.focus()
+        await gallery.open()
+        document.querySelector('.expose__slide button').focus()
+        assert(gallery.removeSlide(0) === undefined, 'last removal changed its return contract')
+        await new Promise(resolve => setTimeout(resolve, 0))
+        assert(cleanups === 1, 'last removal did not release the outgoing renderer exactly once')
+        assert(!gallery.isOpen() && !document.querySelector('.expose'), `last removal was bypassed by ${appendFrom} append`)
+        assert(document.activeElement === host, 'last removal did not restore host focus')
+        assert(gallery.getIndex() === -1 && gallery.getSlide() === null, 'last removal retained old selection')
+        assert(!events.some(([name]) => name === 'slide'), 'last removal published an unintended selected slide')
+        assert(events.filter(([name]) => name === 'close').length === 1 && events.filter(([name]) => name === 'complete').length === 1,
+          'last removal must close once')
+        for (const [name, published, current] of events) if (name === 'slides') {
+          assert(published.length === current.length && published.every((slide, i) => slide === current[i]), 'stale collection event')
+        }
+        if (appendFrom === 'none') assert(gallery.getSlides().length === 0, 'last removal retained its descriptor')
+        else {
+          assert(gallery.getSlides().length === 1 && gallery.getSlides()[0] === appended, 'last removal discarded new content')
+          assert(rendered === released, 'last removal retained an appended render before next open')
+          await gallery.open()
+          assert(gallery.getSlide() === appended && document.querySelector('.expose__slide button')?.textContent === 'New slide',
+            'next open failed to select the appended slide')
+        }
+      } finally { gallery.destroy() }
+    }
+  }
+
+  for (const supersede of ['replace', 'close']) {
+    let gallery, closing, cleanups = 0, renders = 0, releases = 0
+    const host = document.querySelector('#focus-origin')
+    const appended = { src: doc => {
+      renders++
+      const button = doc.createElement('button')
+      button.textContent = 'Appended'
+      return { element: button, destroy() { releases++ } }
+    } }
+    const latest = { src: pixel, alt: 'Latest replacement' }
+    const retired = { src: doc => ({ element: doc.createElement('button'), destroy() {
+      cleanups++
+      gallery.addSlide(appended)
+      if (supersede === 'replace') gallery.setSlides([latest])
+      else closing = gallery.close()
+    } }) }
+    gallery = new Expose([retired], { animation: 'none', preload: 1, loop: false })
+    const changes = []
+    gallery.on('slide:change', ({ slide }) => changes.push(slide))
+    try {
+      host.focus()
+      await gallery.open()
+      gallery.removeSlide(0)
+      if (closing) await closing
+      await new Promise(resolve => setTimeout(resolve, 0))
+      assert(cleanups === 1 && renders === releases, 'nested last removal leaked a renderer')
+      if (supersede === 'replace') {
+        assert(gallery.isOpen() && gallery.getSlide() === latest && changes.length === 1 && changes[0] === latest,
+          'last removal overrode newer replacement')
+      } else {
+        assert(!gallery.isOpen() && gallery.getSlide() === null && gallery.getSlides().length === 1 && gallery.getSlides()[0] === appended,
+          'nested close retained the removed descriptor')
+        assert(document.activeElement === host && changes.length === 0, 'nested close lost focus or published a retired slide')
+        await gallery.open()
+        assert(gallery.getSlide() === appended, 'nested close could not reopen appended content')
+      }
+    } finally { gallery.destroy() }
+  }
+
+  for (const supersede of ['replace', 'close']) {
+    let gallery, closing, cleanups = 0
+    const host = document.querySelector('#focus-origin')
+    const latest = { src: pixel, alt: 'Latest' }
+    const retired = {
+      src: doc => ({
+        element: doc.createElement('button'),
+        destroy() {
+          cleanups++
+          gallery.addSlide(slides[1])
+          if (supersede === 'replace') gallery.setSlides([latest])
+          else closing = gallery.close()
+        },
+      }),
+    }
+    gallery = new Expose([retired], { animation: 'none', preload: 1, loop: false })
+    try {
+      host.focus()
+      await gallery.open()
+      gallery.setSlides([])
+      if (closing) await closing
+      await new Promise(resolve => setTimeout(resolve, 0))
+      assert(cleanups === 1, 'nested operation duplicated renderer cleanup')
+      if (supersede === 'replace') {
+        assert(gallery.isOpen() && gallery.getSlide() === latest, 'empty replacement closed its newer replacement')
+        const visible = [...document.querySelectorAll('.expose__slide')].filter(el => el.getClientRects().length > 0)
+        assert(visible.length === 1 && visible[0].querySelector('img')?.alt === 'Latest', 'nested replacement published wrong content')
+      } else {
+        assert(!gallery.isOpen() && !document.querySelector('.expose'), 'nested close retained an overlay')
+        assert(document.activeElement === host, 'nested close lost host focus')
+      }
+    } finally { gallery.destroy() }
+  }
 
   const noArrowNavigation = new Expose(slides, { animation: 'none', navigation: false })
   await noArrowNavigation.open()
@@ -445,12 +925,13 @@ async function run() {
   bounded.destroy()
 
   const deferred = new Expose([
-    { src: { type: 'iframe', url: '/styles/expose.css' } },
+    { src: { type: 'iframe', url: '/styles/expose.css', title: 'Style preview' } },
     slides[0],
   ], { animation: 'none', preload: 1 })
   await deferred.open(1)
   const iframe = document.querySelector('.expose__iframe')
   assert(iframe?.src === 'about:blank', 'preloaded iframe was navigated before activation')
+  assert(iframe.title === 'Style preview', 'preloaded iframe lost its accessible title')
   await deferred.goTo(0)
   assert(iframe.src.includes('/styles/expose.css'), 'selected iframe was not activated')
   await deferred.goTo(1)
@@ -534,6 +1015,69 @@ async function run() {
     assert(editorGallery.getIndex() === 0, `gallery navigated while editing ${selector}`)
     assert(fullscreenToggles === 0, `gallery intercepted text input in ${selector}`)
   }
+  const widget = document.createElement('div')
+  widget.tabIndex = 0
+  const thumb = document.createElement('span')
+  widget.append(thumb)
+  document.querySelector('#expose-test-input').parentElement.append(widget)
+  widget.focus()
+  for (const role of ['slider', 'spinbutton', 'combobox', 'listbox', 'radio', 'radiogroup', 'tab', 'tablist', 'searchbox textbox']) {
+    widget.setAttribute('role', role)
+    const key = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+    thumb.dispatchEvent(key)
+    assert(!key.defaultPrevented && editorGallery.getIndex() === 0, `gallery intercepted arrow in ${role}`)
+  }
+
+  widget.removeAttribute('role')
+  widget.style.cssText = 'width: 80px; overflow-x: auto'
+  thumb.style.cssText = 'display: block; width: 240px; height: 20px'
+  thumb.tabIndex = 0
+  thumb.focus()
+  assert(widget.scrollWidth > widget.clientWidth, 'expected a horizontally scrollable slide region')
+  for (const key of ['ArrowRight', 'ArrowLeft']) {
+    const arrow = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    thumb.dispatchEvent(arrow)
+    assert(!arrow.defaultPrevented && editorGallery.getIndex() === 0, 'gallery stole horizontal scroll from slide content')
+  }
+  // Swiping a nested slider or a gesture already claimed by the slide
+  // must not advance the surrounding gallery.
+  const swipe = (target, cancelAt, endId = 1) => {
+    const fire = (type, x, id = 1) => {
+      const touch = { identifier: id, clientX: x, clientY: 10 }
+      const event = new Event(type, { bubbles: true, cancelable: true, composed: true })
+      Object.assign(event, { touches: type === 'touchend' ? [] : [touch], changedTouches: [touch] })
+      if (type === cancelAt) event.preventDefault()
+      target.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    fire('touchstart', 100)
+    const blocked = fire('touchmove', 10)
+    fire('touchend', 10, endId)
+    return blocked
+  }
+  assert(!swipe(thumb), 'gallery prevented a horizontal drag in a scroll region')
+  await Promise.resolve()
+  assert(editorGallery.getIndex() === 0, 'swiping scrollable content advanced the gallery')
+  widget.style.cssText = ''
+  thumb.style.cssText = ''
+  for (const role of ['slider', 'searchbox textbox']) {
+    widget.setAttribute('role', role)
+    assert(!swipe(thumb), 'gallery intercepted swipe in ' + role)
+    await Promise.resolve()
+    assert(editorGallery.getIndex() === 0, 'swiping ' + role + ' navigated the gallery')
+  }
+  assert(!swipe(document.querySelector('#expose-test-input')), 'gallery prevented a touch drag in an input')
+  await Promise.resolve()
+  assert(editorGallery.getIndex() === 0, 'swiping an input navigated the gallery')
+  for (const phase of ['touchstart', 'touchmove', 'touchend']) {
+    swipe(widget.parentElement, phase)
+    await Promise.resolve()
+    assert(editorGallery.getIndex() === 0, 'gallery ignored a consumed ' + phase)
+  }
+  swipe(widget.parentElement, null, 2)
+  await Promise.resolve()
+  assert(editorGallery.getIndex() === 0, 'an unrelated contact completed the swipe')
+
   editorGallery.isOpen() && document.querySelector('.expose').focus()
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', ctrlKey: true, bubbles: true }))
   assert(editorGallery.getIndex() === 0, 'modified arrow shortcut unexpectedly navigated')
@@ -576,16 +1120,18 @@ async function run() {
     'focus trap moved outside the dialog instead of wrapping to Close')
   fixedFocus.destroy()
 
+  await exerciseShadowFocusReturn()
   await exerciseInterruptedInitialFocus('close')
   await exerciseInterruptedInitialFocus('destroy')
   await exerciseFailedCloseReporting()
   await exerciseFailedMotionReporting('enter')
   await exerciseFailedMotionReporting('transition')
+  const retiredPluginCases = await exerciseRetiredPluginCallbacks()
   const animations = await exerciseBuiltInAnimations()
   assert(activeDocumentListeners() === baselineListeners, 'Expose leaked document listeners')
   assert(!document.querySelector('.expose'), 'Expose leaked an overlay')
   assert(!document.documentElement.classList.contains('expose-noscroll'), 'Expose leaked the body scroll lock')
-  return { flows: 19, animations, listeners: activeDocumentListeners() }
+  return { flows: 19, emptyReplacementCases: 4, lastRemovalCases: 8, retiredPluginCases, animations, listeners: activeDocumentListeners() }
 }
 
 try {

@@ -7,6 +7,7 @@ import type {
 } from './types.js'
 
 type Handler<T extends any[]> = (...args: T) => void
+type DetachedHandler<T extends any[]> = (this: undefined, ...args: T) => void
 
 export class Expose {
   constructor(slides: SlideData[], options?: Partial<ExposeOptions>)
@@ -20,9 +21,9 @@ export class Expose {
   /* ── Events ── */
   on<E extends keyof ExposeEventMap & string>(
     event: E,
-    handler: Handler<ExposeEventMap[E]>,
+    handler: DetachedHandler<ExposeEventMap[E]>,
   ): () => void
-  on(event: string, handler: (...args: any[]) => void): () => void
+  on(event: string, handler: (this: undefined, ...args: any[]) => void): () => void
 
   off<E extends keyof ExposeEventMap & string>(
     event: E,
@@ -32,9 +33,9 @@ export class Expose {
 
   once<E extends keyof ExposeEventMap & string>(
     event: E,
-    handler: Handler<ExposeEventMap[E]>,
+    handler: DetachedHandler<ExposeEventMap[E]>,
   ): () => void
-  once(event: string, handler: (...args: any[]) => void): () => void
+  once(event: string, handler: (this: undefined, ...args: any[]) => void): () => void
 
   /* ── Lifecycle ── */
   open(index?: number): Promise<void>

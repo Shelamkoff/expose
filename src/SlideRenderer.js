@@ -1,5 +1,24 @@
 import { resolveType, extractUrl, safeImageSrcset, safeMediaUrl } from './utils.js'
 
+const ownedCustomElements = new WeakSet()
+
+function reportRenderFailure(error) {
+  try {
+    const result = console.error('Expose: render function failed', error)
+    if (result === undefined) return
+    const ignore = () => {}
+    try {
+      // Observe a native Promise in any realm without forwarding an ignored
+      // fulfillment value. Ordinary thenables use native assimilation.
+      Promise.prototype.then.call(result, ignore, ignore)
+    } catch {
+      void Promise.resolve(result).then(ignore, ignore)
+    }
+  } catch {
+    // A host logger must not interrupt the render fallback.
+  }
+}
+
 /**
  * Creates DOM elements for each slide type.
  * Handles image/video/iframe/render sources.
@@ -135,6 +154,8 @@ export class SlideRenderer {
 
     const iframe = this.document.createElement('iframe')
     iframe.className = 'expose__iframe'
+    const title = typeof src === 'object' && src !== null ? src.title?.trim() : ''
+    iframe.setAttribute('title', title || slide.alt?.trim() || slide.caption?.trim() || 'Embedded content')
     // Never load preloaded embeds until their slide becomes active.
     iframe.dataset.exposeSrc = url
     iframe.dataset.exposeActive = 'false'
@@ -166,14 +187,20 @@ export class SlideRenderer {
     let cleanup
     try {
       const result = slide.src(this.document)
-      if (result && typeof result.then === 'function') {
-        // The renderer contract is synchronous. Observe rejections from a
-        // returned Promise rather than leaking unhandledRejection events.
-        void Promise.resolve(result).catch(() => {})
+      const then = result?.then
+      if (typeof then === 'function') {
+        // Reject async renderers synchronously, but observe the captured
+        // callback once, with its receiver, without propagating a discarded
+        // fulfillment value or re-reading a getter-backed then.
+        void Promise.resolve().then(() => {
+          try { Reflect.apply(then, result, [() => {}, () => {}]) }
+          catch { /* the unsupported async renderer is already reported */ }
+        })
         throw new TypeError('Render function must return synchronously, not a Promise')
       }
 
       let child
+      let destroy
       const isElement = value => {
         const view = value?.ownerDocument?.defaultView
         const Constructor = view?.HTMLElement ?? globalThis.HTMLElement
@@ -192,15 +219,30 @@ export class SlideRenderer {
         child = result
       } else if (isElement(result?.element)) {
         child = result.element
-        cleanup = typeof result.destroy === 'function' ? () => result.destroy() : undefined
+        destroy = typeof result.destroy === 'function' ? () => result.destroy() : undefined
       } else {
         throw new TypeError('Render function must return an HTMLElement or { element, destroy? }')
       }
 
+      // A shared live node cannot belong to two wrappers: appendChild would
+      // silently steal it from the first owner. Only the admitted owner may
+      // release the application resource.
+      if (ownedCustomElements.has(child)) throw new TypeError('Render function returned an already owned HTMLElement')
+      ownedCustomElements.add(child)
+      let released = false
+      cleanup = () => {
+        if (released) return
+        released = true
+        try {
+          return destroy?.()
+        } finally {
+          ownedCustomElements.delete(child)
+        }
+      }
       el.appendChild(child)
     } catch (e) {
       el.textContent = 'Render error'
-      console.error('Expose: render function failed', e)
+      reportRenderFailure(e)
     }
 
     return { element: el, cleanup }

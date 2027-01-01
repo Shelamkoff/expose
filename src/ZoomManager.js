@@ -18,6 +18,9 @@ export class ZoomManager {
   /** @type {HTMLElement | null} */
   #target = null
 
+  /** @type {ResizeObserver | null} */
+  #resizeObserver = null
+
   /** @type {number} */
   #scale = 1
 
@@ -62,16 +65,13 @@ export class ZoomManager {
   /** @type {number} */
   #pinchStartScale = 1
 
-  /* ── Double-click ── */
-  /** @type {number} */
-  #lastClickTime = 0
-
   /* ── Bound handlers ── */
   #onWheel
   #onPointerDown
   #onPointerMove
   #onPointerUp
-  #onClick
+  #onDoubleClick
+  #onTransformSettled
 
   /**
    * @param {{ emit(event: string, data?: any): void }} emitter
@@ -93,7 +93,12 @@ export class ZoomManager {
     this.#onPointerDown = (e) => this.#handlePointerDown(e)
     this.#onPointerMove = (e) => this.#handlePointerMove(e)
     this.#onPointerUp = (e) => this.#handlePointerUp(e)
-    this.#onClick = (e) => this.#handleClick(e)
+    this.#onDoubleClick = (e) => this.#handleDoubleClick(e)
+    this.#onTransformSettled = (e) => {
+      if (e.propertyName === 'transform' && e.target === this.#container?.querySelector('.expose__slide-transform')) {
+        this.refreshTransformBounds()
+      }
+    }
   }
 
   /**
@@ -113,14 +118,20 @@ export class ZoomManager {
     this.#container.addEventListener('pointerup', this.#onPointerUp)
     this.#container.addEventListener('lostpointercapture', this.#onPointerUp)
     this.#container.addEventListener('pointercancel', this.#onPointerUp)
-    this.#container.addEventListener('click', this.#onClick)
+    this.#container.addEventListener('dblclick', this.#onDoubleClick)
+    this.#container.addEventListener('transitionend', this.#onTransformSettled)
+    this.#container.addEventListener('transitioncancel', this.#onTransformSettled)
 
     this.#container.style.touchAction = 'none'
     this.#applyTransform()
     this.#syncSwipeOwnership()
+    this.#observeResize(container, this.#target)
   }
 
   detach() {
+    const observer = this.#resizeObserver
+    this.#resizeObserver = null
+    observer?.disconnect()
     if (!this.#container) return
     this.#releasePointers()
 
@@ -130,14 +141,15 @@ export class ZoomManager {
     this.#container.removeEventListener('pointerup', this.#onPointerUp)
     this.#container.removeEventListener('lostpointercapture', this.#onPointerUp)
     this.#container.removeEventListener('pointercancel', this.#onPointerUp)
-    this.#container.removeEventListener('click', this.#onClick)
+    this.#container.removeEventListener('dblclick', this.#onDoubleClick)
+    this.#container.removeEventListener('transitionend', this.#onTransformSettled)
+    this.#container.removeEventListener('transitioncancel', this.#onTransformSettled)
 
     this.#container.style.touchAction = ''
     this.#container = null
     this.#target = null
     this.#pointers.clear()
     this.#isPanning = false
-    this.#lastClickTime = 0
     this.#syncSwipeOwnership()
   }
 
@@ -150,6 +162,21 @@ export class ZoomManager {
     this.#pointers.clear()
     this.#applyTransform()
     this.#syncSwipeOwnership()
+  }
+
+  /** Reconcile pan after a built-in rotation or reflection settles. */
+  refreshTransformBounds() {
+    const container = this.#container, target = this.#target
+    if (!container || !target || container.isConnected === false || target.isConnected === false ||
+        target.offsetWidth <= 0 || target.offsetHeight <= 0) return
+    const inverse = this.#inverseParentTransform()
+    const wrapper = container.querySelector('.expose__slide-transform')
+    // A transform event may arrive at the start of a CSS transition, or
+    // while a newer transition replaces a canceled one. Do not clamp a
+    // valid pan against a transient matrix (especially a collapsing flip).
+    if (wrapper?.getAnimations?.().some(animation =>
+      animation.transitionProperty === 'transform' && animation.playState === 'running')) return
+    this.#reconcileTranslation(inverse)
   }
 
   /** Zoom in by one step. */
@@ -174,13 +201,15 @@ export class ZoomManager {
    * @param {number} newScale
    * @param {number} [originX] — viewport X of zoom origin
    * @param {number} [originY] — viewport Y of zoom origin
+   * @param {boolean} [fromPinch]
    */
-  #setScale(newScale, originX, originY) {
+  #setScale(newScale, originX, originY, fromPinch = false) {
     const prev = this.#scale
     this.#scale = clamp(newScale, this.#minScale, this.#maxScale)
 
     if (this.#scale === prev) return
 
+    const inverse = this.#inverseParentTransform()
     // Adjust translation to zoom towards origin point
     if (originX !== undefined && originY !== undefined && this.#target) {
       const rect = this.#target.getBoundingClientRect()
@@ -188,8 +217,9 @@ export class ZoomManager {
       const cy = rect.top + rect.height / 2
 
       const factor = this.#scale / prev
-      this.#translateX += (originX - cx) * (1 - factor)
-      this.#translateY += (originY - cy) * (1 - factor)
+      const [x, y] = this.#localVector(inverse, originX - cx, originY - cy)
+      this.#translateX += x * (1 - factor)
+      this.#translateY += y * (1 - factor)
     }
 
     // Reset translation if zoomed back to 1x
@@ -198,9 +228,11 @@ export class ZoomManager {
       this.#translateY = 0
     }
 
-    this.#clampTranslation()
+    this.#clampTranslation(inverse)
     this.#applyTransform()
-    this.#syncSwipeOwnership()
+    // Rebase external zoom commands, preserving the original span during a pinch.
+    if (!fromPinch && this.#pointers.size) this.#rebaseGesture()
+    else this.#syncSwipeOwnership()
     this.#emitter.emit('zoom:change', { scale: this.#scale })
   }
 
@@ -211,7 +243,63 @@ export class ZoomManager {
     this.#target.style.transformOrigin = 'center center'
   }
 
-  #clampTranslation() {
+  #inverseParentTransform() {
+    // Translation lives in the image's local axes; pointer coordinates
+    // are in viewport axes. The transform plugin applies its 2D
+    // rotation/reflection to the enclosing slide-transform wrapper.
+    const wrapper = this.#container?.querySelector('.expose__slide-transform')
+    const matrix = wrapper?.ownerDocument?.defaultView?.getComputedStyle?.(wrapper)?.transform
+    const values = /^matrix\(([^)]+)\)$/.exec(matrix ?? '')?.[1].split(',').map(Number)
+    if (!values || values.length !== 6 || !values.every(Number.isFinite)) return [1, 0, 0, 1]
+    const [a, b, c, d] = values
+    const determinant = a*d - b*c
+    // A flip animation can briefly collapse one axis. Avoid unstable
+    // inverse coordinates until that transform has a usable determinant.
+    if (Math.abs(determinant) < 1e-6) return [1, 0, 0, 1]
+    return [d/determinant, -b/determinant, -c/determinant, a/determinant]
+  }
+
+  #localVector([a, b, c, d], x, y) {
+    return [a*x + c*y, b*x + d*y]
+  }
+
+  #observeResize(container, target) {
+    const Observer = container.ownerDocument?.defaultView?.ResizeObserver
+    if (typeof Observer !== 'function') return
+    const readLayout = () => {
+      const { width, height } = container.getBoundingClientRect()
+      return [width, height, target.offsetWidth, target.offsetHeight]
+    }
+    let layout = readLayout()
+    const observer = new Observer(() => {
+      if (this.#resizeObserver !== observer || this.#container !== container || this.#target !== target ||
+          container.isConnected === false || target.isConnected === false) return
+      const next = readLayout()
+      // Hidden or not-yet-decoded content does not have usable pan bounds.
+      if (!next.every(value => Number.isFinite(value) && value > 0) || next.every((value, i) => value === layout[i])) return
+      layout = next
+      this.#reconcileTranslation(this.#inverseParentTransform())
+    })
+    this.#resizeObserver = observer
+    try {
+      observer.observe(container)
+      observer.observe(target)
+    } catch (error) {
+      this.#resizeObserver = null
+      observer.disconnect()
+      throw error
+    }
+  }
+
+  #reconcileTranslation(inverse) {
+    const x = this.#translateX, y = this.#translateY
+    this.#clampTranslation(inverse)
+    if (x !== this.#translateX || y !== this.#translateY) this.#applyTransform()
+    // Keep a live pan or pinch based on the newly clamped geometry.
+    if (this.#pointers.size) this.#rebaseGesture()
+  }
+
+  #clampTranslation(inverse) {
     if (!this.#target || !this.#container || this.#scale <= 1) {
       this.#translateX = 0
       this.#translateY = 0
@@ -219,8 +307,11 @@ export class ZoomManager {
     }
 
     const rect = this.#container.getBoundingClientRect()
-    const maxTX = Math.max(0, (this.#target.offsetWidth * this.#scale - rect.width) / 2)
-    const maxTY = Math.max(0, (this.#target.offsetHeight * this.#scale - rect.height) / 2)
+    const [a, b, c, d] = inverse
+    const width = Math.abs(a)*rect.width + Math.abs(c)*rect.height
+    const height = Math.abs(b)*rect.width + Math.abs(d)*rect.height
+    const maxTX = Math.max(0, (this.#target.offsetWidth * this.#scale - width) / 2)
+    const maxTY = Math.max(0, (this.#target.offsetHeight * this.#scale - height) / 2)
 
     this.#translateX = clamp(this.#translateX, -maxTX, maxTX)
     this.#translateY = clamp(this.#translateY, -maxTY, maxTY)
@@ -229,7 +320,7 @@ export class ZoomManager {
   /* ── Wheel zoom ── */
   /** @param {WheelEvent} e */
   #handleWheel(e) {
-    if (!this.#target) return
+    if (!this.#target || e.defaultPrevented || !Number.isFinite(e.deltaY) || e.deltaY === 0) return
     e.preventDefault()
 
     const delta = -Math.sign(e.deltaY) * this.#step
@@ -239,35 +330,23 @@ export class ZoomManager {
   /* ── Pointer events (pan + pinch) ── */
   /** @param {PointerEvent} e */
   #handlePointerDown(e) {
-    if (!this.#target || (e.pointerType === 'mouse' && e.button !== 0)) return
+    if (!this.#target || e.defaultPrevented || (e.pointerType === 'mouse' && e.button !== 0)) return
 
     const container = this.#container
-    try { container.setPointerCapture(e.pointerId) } catch { return }
-    if (container !== this.#container) return
+    try {
+      container.setPointerCapture(e.pointerId)
+    } catch {
+      // The pointer may have ended before this event reached the container.
+      return
+    }
+    if (this.#container !== container) return
     this.#pointers.set(e.pointerId, e)
     this.#rebaseGesture()
   }
 
-  #rebaseGesture() {
-    this.#isPanning = this.#pointers.size === 1 && this.#scale > 1
-    this.#pinchStartDist = 0
-    if (this.#isPanning) {
-      const remaining = this.#pointers.values().next().value
-      this.#panStartX = remaining.clientX
-      this.#panStartY = remaining.clientY
-      this.#panStartTX = this.#translateX
-      this.#panStartTY = this.#translateY
-    } else if (this.#pointers.size === 2) {
-      const [p1, p2] = this.#pointers.values()
-      this.#pinchStartDist = this.#pointerDist(p1, p2)
-      this.#pinchStartScale = this.#scale
-    }
-    this.#syncSwipeOwnership()
-  }
-
   /** @param {PointerEvent} e */
   #handlePointerMove(e) {
-    if (!this.#target || !this.#pointers.has(e.pointerId)) return
+    if (!this.#target || e.defaultPrevented || !this.#pointers.has(e.pointerId)) return
 
     this.#pointers.set(e.pointerId, e)
 
@@ -287,12 +366,14 @@ export class ZoomManager {
       const cx = (p1.clientX + p2.clientX) / 2
       const cy = (p1.clientY + p2.clientY) / 2
 
-      this.#setScale(this.#pinchStartScale * ratio, cx, cy)
+      this.#setScale(this.#pinchStartScale * ratio, cx, cy, true)
     } else if (this.#isPanning && this.#pointers.size === 1) {
       // Pan
-      this.#translateX = this.#panStartTX + (e.clientX - this.#panStartX)
-      this.#translateY = this.#panStartTY + (e.clientY - this.#panStartY)
-      this.#clampTranslation()
+      const inverse = this.#inverseParentTransform()
+      const [x, y] = this.#localVector(inverse, e.clientX - this.#panStartX, e.clientY - this.#panStartY)
+      this.#translateX = this.#panStartTX + x
+      this.#translateY = this.#panStartTY + y
+      this.#clampTranslation(inverse)
       this.#applyTransform()
     }
   }
@@ -301,12 +382,30 @@ export class ZoomManager {
   #handlePointerUp(e) {
     if (e.type === 'lostpointercapture' && e.target !== this.#container) return
     if (!this.#pointers.delete(e.pointerId)) return
-    if (e.type !== 'lostpointercapture') {
-      try {
-        if (this.#container?.hasPointerCapture(e.pointerId)) this.#container.releasePointerCapture(e.pointerId)
-      } catch { /* pointer capture may already have ended */ }
-    }
+    try {
+      if (this.#container?.hasPointerCapture(e.pointerId)) this.#container.releasePointerCapture(e.pointerId)
+    } catch { /* pointer capture may already have ended */ }
+
     this.#rebaseGesture()
+  }
+
+  // Distances belong to a particular pair, even when a third finger
+  // interrupts a pinch and one of the original two leaves first.
+  #rebaseGesture() {
+    this.#pinchStartDist = 0
+    this.#isPanning = this.#pointers.size === 1 && this.#scale > 1
+    if (this.#isPanning) {
+      const remaining = this.#pointers.values().next().value
+      this.#panStartX = remaining.clientX
+      this.#panStartY = remaining.clientY
+      this.#panStartTX = this.#translateX
+      this.#panStartTY = this.#translateY
+    } else if (this.#pointers.size === 2) {
+      const [first, second] = this.#pointers.values()
+      this.#pinchStartDist = this.#pointerDist(first, second)
+      this.#pinchStartScale = this.#scale
+    }
+    this.#syncSwipeOwnership()
   }
 
   #releasePointers() {
@@ -333,20 +432,16 @@ export class ZoomManager {
 
   /* ── Double-click toggle ── */
   /** @param {MouseEvent} e */
-  #handleClick(e) {
-    const now = Date.now()
-    if (now - this.#lastClickTime < 300) {
-      // Double click
-      e.preventDefault()
-      if (this.#scale > this.#minScale) {
-        this.#setScale(this.#minScale)
-      } else {
-        const target = Math.min(this.#maxScale, Math.max(2, this.#minScale + this.#step))
-        this.#setScale(target, e.clientX, e.clientY)
-      }
-      this.#lastClickTime = 0
+  #handleDoubleClick(e) {
+    // Use the browser's gesture recognition. Two unrelated clicks (including
+    // a click synthesized after a captured pan) are not a double-click.
+    if (!this.#target || e.defaultPrevented || e.button !== 0) return
+    e.preventDefault()
+    if (this.#scale > this.#minScale) {
+      this.#setScale(this.#minScale)
     } else {
-      this.#lastClickTime = now
+      const target = Math.min(this.#maxScale, Math.max(2, this.#minScale + this.#step))
+      this.#setScale(target, e.clientX, e.clientY)
     }
   }
 

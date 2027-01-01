@@ -112,9 +112,27 @@ export class AnimationManager {
       }
       const onAbort = () => finish(resolve)
       signal?.addEventListener('abort', onAbort, { once: true })
-      Promise.resolve()
-        .then(() => signal?.aborted ? undefined : task())
-        .then(value => finish(resolve, value), error => finish(reject, error))
+      const complete = () => finish(resolve)
+      const fail = error => finish(reject, error)
+      Promise.resolve().then(() => {
+        if (signal?.aborted) return complete()
+        const result = task()
+        // Observe native Promises directly, including those from another
+        // realm. Forwarding them through a new Promise would assimilate an
+        // already-settled value, although animation fulfillment is ignored.
+        if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
+          try {
+            Promise.prototype.then.call(result, complete, fail)
+            return
+          } catch (error) {
+            // The native receiver check rejects ordinary thenables. Let
+            // normal Promise resolution assimilate those before discarding
+            // their fulfillment, including nested thenables.
+            if (!(error instanceof TypeError)) throw error
+          }
+        }
+        void Promise.resolve(result).then(complete, fail)
+      }).catch(fail)
     })
   }
 
