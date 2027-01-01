@@ -1598,6 +1598,34 @@ test('built-in transitions keep the destination visible and remove temporary ima
   }
 }))
 
+test('slide content keeps horizontal arrows only when it can scroll horizontally', async () => withDOM(async ({ document }) => {
+  const events = new EventTarget()
+  document.addEventListener = events.addEventListener.bind(events)
+  document.removeEventListener = events.removeEventListener.bind(events)
+  const region = document.createElement('section')
+  const child = region.appendChild(document.createElement('button'))
+  const gallery = new Expose([{ src: () => region }, ...slides(1)], { animation: 'none' })
+  try {
+    await gallery.open()
+    document.defaultView = { getComputedStyle: node => node.style }
+    const track = document.querySelector('.expose__slides')
+    const arrow = () => events.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), {
+      key: 'ArrowRight', composedPath: () => [child, region, track, document],
+    }))
+    region.clientWidth = 100
+    region.scrollWidth = 200
+    for (const value of ['auto', 'scroll', 'overlay']) {
+      region.style.overflowX = value
+      assert.equal(arrow(), true)
+      assert.equal(gallery.getIndex(), 0)
+    }
+    region.style.overflowX = 'hidden'
+    assert.equal(arrow(), false)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(gallery.getIndex(), 1)
+  } finally { gallery.destroy() }
+}))
+
 test('native media controls keep their seek and fullscreen keys inside the gallery', async () => withDOM(async ({ document }) => {
   const events = new EventTarget()
   document.addEventListener = events.addEventListener.bind(events)

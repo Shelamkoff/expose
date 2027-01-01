@@ -226,6 +226,19 @@ function validateSlide(slide) {
   throw new TypeError('Expose: slide source must be a URL, source object, or render function')
 }
 
+// Keep horizontal navigation inside scrollable slide content, even at its edges.
+function ownsHorizontalScroll(event, slides) {
+  const path = event.composedPath?.() ?? []
+  const boundary = path.indexOf(slides)
+  for (let index = 0; index < boundary; index++) {
+    const node = path[index]
+    if (!(node.scrollWidth > node.clientWidth)) continue
+    const overflow = node.ownerDocument?.defaultView?.getComputedStyle?.(node).overflowX
+    if (overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay') return true
+  }
+  return false
+}
+
 // Native controls and embedded widgets own their keys and touch gestures.
 function isControlEvent(event) {
   const path = event.composedPath?.() ?? [event.target]
@@ -1183,6 +1196,7 @@ export class Expose {
       // including elements nested within a shadow root.
       if (e.ctrlKey || e.altKey || e.metaKey) return
       if (isControlEvent(e)) return
+      if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && ownsHorizontalScroll(e, this.#slideContainer)) return
 
       switch (e.key) {
         case 'ArrowLeft':
@@ -1841,7 +1855,8 @@ export class Expose {
   /* ── Touch/swipe ── */
 
   #onTouchStart = (e) => {
-    if (e.defaultPrevented || e.touches.length !== 1 || this.#swipeBlocks.size > 0 || isControlEvent(e)) {
+    if (e.defaultPrevented || e.touches.length !== 1 || this.#swipeBlocks.size > 0
+      || isControlEvent(e) || ownsHorizontalScroll(e, this.#slideContainer)) {
       return this.#onTouchCancel()
     }
     const t = e.touches[0]

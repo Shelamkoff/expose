@@ -1016,6 +1016,17 @@ async function run() {
     assert(!key.defaultPrevented && editorGallery.getIndex() === 0, `gallery intercepted arrow in ${role}`)
   }
 
+  widget.removeAttribute('role')
+  widget.style.cssText = 'width: 80px; overflow-x: auto'
+  thumb.style.cssText = 'display: block; width: 240px; height: 20px'
+  thumb.tabIndex = 0
+  thumb.focus()
+  assert(widget.scrollWidth > widget.clientWidth, 'expected a horizontally scrollable slide region')
+  for (const key of ['ArrowRight', 'ArrowLeft']) {
+    const arrow = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    thumb.dispatchEvent(arrow)
+    assert(!arrow.defaultPrevented && editorGallery.getIndex() === 0, 'gallery stole horizontal scroll from slide content')
+  }
   // Swiping a nested slider or a gesture already claimed by the slide
   // must not advance the surrounding gallery.
   const swipe = (target, cancelAt, endId = 1) => {
@@ -1032,6 +1043,11 @@ async function run() {
     fire('touchend', 10, endId)
     return blocked
   }
+  assert(!swipe(thumb), 'gallery prevented a horizontal drag in a scroll region')
+  await Promise.resolve()
+  assert(editorGallery.getIndex() === 0, 'swiping scrollable content advanced the gallery')
+  widget.style.cssText = ''
+  thumb.style.cssText = ''
   for (const role of ['slider', 'searchbox textbox']) {
     widget.setAttribute('role', role)
     assert(!swipe(thumb), 'gallery intercepted swipe in ' + role)
