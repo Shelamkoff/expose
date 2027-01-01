@@ -31,31 +31,40 @@ export function createDownload() {
   let unsubs = []
 
   function abortRequest() {
-    request?.abort()
+    const previous = request
     request = null
+    previous?.abort()
   }
 
   async function download() {
-    if (!ctx) return
-    const slide = ctx.getSlide()
+    const owner = ctx
+    if (!owner || owner.isOpen?.() === false) return
+    const slide = owner.getSlide()
     if (!slide) return
 
-    const document = ctx.getOverlay?.()?.ownerDocument ?? ctx.options?.ownerDocument ?? globalThis.document
+    const document = owner.getOverlay?.()?.ownerDocument ?? owner.options?.ownerDocument ?? globalThis.document
     const view = document?.defaultView ?? globalThis
     const renderer = new SlideRenderer(document)
     const url = renderer.getDownloadUrl(slide) || safeMediaUrl(extractUrl(slide.src), 'download', document)
     if (!url) return
 
-    request?.abort()
-    request = new (view.AbortController ?? AbortController)()
-    const signal = request.signal
+    if (owner !== ctx || owner.isOpen?.() === false) return
+    const previous = request
+    const controller = new (view.AbortController ?? AbortController)()
+    request = controller
+    const { signal } = controller
+    const isCurrent = () => ctx === owner && request === controller
+      && !signal.aborted && owner.isOpen?.() !== false
     /** @type {string | undefined} */
     let blobUrl
     try {
+      previous?.abort()
+      if (!isCurrent()) return
       const response = await view.fetch(url, { signal })
+      if (!isCurrent()) return
       if (!response.ok) throw new Error(`Download failed with HTTP ${response.status}`)
       const blob = await response.blob()
-      if (signal.aborted || !ctx) return
+      if (!isCurrent()) return
       blobUrl = view.URL.createObjectURL(blob)
 
       const a = document.createElement('a')
@@ -63,13 +72,13 @@ export function createDownload() {
       const ext = MIME_EXT[blob.type] || ''
       a.download = 'image' + ext
       document.body.appendChild(a)
-      a.click()
-      a.remove()
+      try { if (isCurrent()) a.click() }
+      finally { a.remove() }
     } catch (error) {
-      if (!signal.aborted && ctx) view.open?.(url, '_blank', 'noopener')
+      if (isCurrent()) view.open?.(url, '_blank', 'noopener')
     } finally {
+      if (request === controller) request = null
       if (blobUrl) view.URL.revokeObjectURL(blobUrl)
-      if (request?.signal === signal) request = null
     }
   }
 
@@ -94,11 +103,12 @@ export function createDownload() {
     },
 
     destroy() {
+      const owner = ctx
+      ctx = null
       abortRequest()
       unsubs.forEach(unsubscribe => unsubscribe())
       unsubs = []
-      ctx?.toolbar.remove('download')
-      ctx = null
+      owner?.toolbar.remove('download')
     },
 
     download,

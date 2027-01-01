@@ -25,6 +25,7 @@ AnimationManager.register('blur', {
         signal,
       ),
     ]).then(() => {
+      if (signal?.aborted) return
       current.style.display = 'none'
       current.style.opacity = ''
       current.style.filter = ''

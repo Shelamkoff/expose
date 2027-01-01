@@ -23,6 +23,7 @@ AnimationManager.register('fold', {
       'transform,opacity',
       signal,
     ).then(() => {
+      if (signal?.aborted) return
       current.style.display = 'none'
       current.style.transform = ''
       current.style.transformOrigin = ''
@@ -36,6 +37,7 @@ AnimationManager.register('fold', {
         signal,
       )
     }).then(() => {
+      if (signal?.aborted) return
       next.style.transform = ''
       next.style.transformOrigin = ''
       next.style.opacity = ''

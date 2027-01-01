@@ -18,7 +18,7 @@ AnimationManager.register('cube', {
       duration,
       'transform,opacity',
       signal,
-    ).then(() => { overlay.style.transform = '' })
+    ).then(() => { if (!signal?.aborted) overlay.style.transform = '' })
   },
   transition(current, next, direction, duration, signal) {
     const parent = current.parentElement
@@ -48,6 +48,7 @@ AnimationManager.register('cube', {
         signal,
       ),
     ]).then(() => {
+      if (signal?.aborted) return
       current.style.display = 'none'
       current.style.transform = ''
       current.style.transformOrigin = ''

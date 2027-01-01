@@ -573,6 +573,56 @@ test('replacing slides from slide:load must cancel obsolete navigation without e
   }
 }))
 
+test('an aborted transition cannot clear a reentrant replacement', async () => withDOM(async ({ document }) => {
+  let gallery
+  let started = false
+  Expose.registerAnimation('nested-abort-test', {
+    enter() {}, exit() {},
+    transition(_current, _next, _direction, _duration, signal) {
+      started = true
+      return new Promise(resolve => signal.addEventListener('abort', () => {
+        gallery.setSlides([{ src: '/inner.jpg' }])
+        resolve()
+      }, { once: true }))
+    },
+  })
+  gallery = new Expose(slides(3), { animation: 'nested-abort-test', preload: 0 })
+  try {
+    await gallery.open()
+    const pending = gallery.next()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.ok(started)
+    gallery.setSlides([{ src: '/outer.jpg' }])
+    await pending
+    assert.equal(gallery.getSlide()?.src, '/inner.jpg')
+    assert.equal(document.querySelectorAll('.expose__slide').length, 1)
+  } finally { gallery.destroy() }
+}))
+
+test('preloading during slide disposal cannot remount the retiring slide', async () => withDOM(async ({ document }) => {
+  let renders = 0, releases = 0
+  const gallery = new Expose([
+    { src: () => {
+      renders++
+      return {
+        element: document.createElement('article'),
+        destroy() { if (++releases === 1) gallery.addSlide({ src: '/C.jpg' }) },
+      }
+    } },
+    { src: '/B.jpg' },
+  ], { preload: 1, animation: 'none', loop: false })
+  try {
+    await gallery.open(1)
+    gallery.removeSlide(0)
+    assert.deepEqual(gallery.getSlides().map(slide => slide.src), ['/B.jpg', '/C.jpg'])
+    const wrappers = document.querySelectorAll('.expose__slide')
+    assert.equal(wrappers.length, 2)
+    assert.equal(wrappers.filter(element => element.style.display !== 'none').length, 1)
+    assert.equal(renders, 1)
+    assert.equal(releases, 1)
+  } finally { gallery.destroy() }
+}))
+
 test('interrupting a 3D transition resets shared container perspective', async () => withDOM(async ({ document }) => {
   Expose.registerAnimation('interrupted-perspective-test', {
     enter(overlay) { overlay.style.opacity = '1' },
@@ -726,6 +776,31 @@ test('closing a gallery with renderer-owned destroy reentrancy disposes once', a
     assert.equal(gallery.isOpen(), false)
     assert.equal(document.querySelector('.expose'), null)
   } finally { gallery.destroy() }
+}))
+
+test('a broken error logger cannot strand an open gallery or skip slide cleanup', async () => withDOM(async ({ document }) => {
+  const cleaned = []
+  const gallery = new Expose([0, 1].map(index => ({
+    src: () => ({
+      element: document.createElement('article'),
+      destroy() {
+        cleaned.push(index)
+        throw new Error('cleanup failed')
+      },
+    }),
+  })), { animation: 'none', preload: 1 })
+  const original = console.error
+  try {
+    await gallery.open()
+    console.error = () => { throw new Error('logger failed') }
+    gallery.destroy()
+    assert.equal(gallery.isOpen(), false)
+    assert.equal(document.querySelector('.expose'), null)
+    assert.deepEqual(cleaned.sort(), [0, 1])
+  } finally {
+    console.error = original
+    gallery.destroy()
+  }
 }))
 
 test('renderer cleanup returning a rejected Promise is observed without unhandled rejection', async () => withDOM(async ({ document }) => {
@@ -1046,6 +1121,32 @@ test('captions and thumbnail selection follow navigation, replacement and reopen
   } finally { gallery.destroy() }
   assert.equal(thumbs().length, 0)
   assert.equal(caption(), null)
+}))
+
+test('transition directions preserve rotation, swirl and zoom before cleaning up both slides', async () => withDOM(async ({ document }) => {
+  const { AnimationManager } = await import('../src/index.js')
+  document.defaultView = { setTimeout: setImmediate, clearTimeout: clearImmediate }
+  for (const direction of [1, -1]) {
+    for (const [name, outgoing, resting] of [
+      ['rotate', `rotate(${direction * 90}deg) scale(0.5)`, 'rotate(0) scale(1)'],
+      ['swirl', `scale(0) rotate(${direction * 180}deg)`, 'scale(1) rotate(0)'],
+      ['zoom-in', direction === 1 ? 'scale3d(0.9, 0.9, 1)' : 'scale3d(1.1, 1.1, 1)', 'scale3d(1, 1, 1)'],
+    ]) {
+      const current = document.createElement('div')
+      const next = document.createElement('div')
+      const finished = AnimationManager.get(name).transition(current, next, direction, 64)
+      assert.equal(current.style.transform, outgoing)
+      assert.equal(next.style.transform, resting)
+      assert.equal(current.style.opacity, '0')
+      assert.equal(next.style.opacity, '1')
+      await finished
+      for (const slide of [current, next]) {
+        assert.equal(slide.style.transform, '')
+        assert.equal(slide.style.opacity, '')
+        assert.equal(slide.style.transition, '')
+      }
+    }
+  }
 }))
 
 test('built-in transitions keep the destination visible and remove temporary image tiles', async t => withDOM(async ({ document }) => {

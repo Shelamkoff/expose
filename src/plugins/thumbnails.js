@@ -38,8 +38,9 @@ export function createThumbnails(options = {}) {
             { thumbnailWidth: width, thumbnailHeight: height, ownerDocument: overlay.ownerDocument },
           )
           thumbnails.build(context.getSlides())
-          thumbnails.setActive(context.getIndex())
           overlay.appendChild(thumbnails.element)
+          // Scrolling needs the mounted strip and thumbnail dimensions.
+          thumbnails.setActive(context.getIndex())
         }),
 
         context.on('slide:change', ({ index }) => {

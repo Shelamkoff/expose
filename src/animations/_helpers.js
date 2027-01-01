@@ -10,40 +10,18 @@
  */
 export function cssTransition(el, setup, go, duration, props = 'transform,opacity', signal) {
   const view = el.ownerDocument?.defaultView ?? globalThis
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(createAbortError())
-      return
-    }
-
-    let timer = null
-    const cleanup = () => {
-      if (timer !== null) view.clearTimeout(timer)
-      signal?.removeEventListener('abort', onAbort)
-      el.style.transition = ''
-    }
-    const onAbort = () => {
-      cleanup()
-      reject(createAbortError())
-    }
-
-    try {
-      setup()
-      el.offsetHeight // eslint-disable-line no-unused-expressions
-      el.style.transition = props.split(',').map(p => `${p.trim()} ${duration}ms ease`).join(',')
-      go()
-    } catch (error) {
-      cleanup()
-      reject(error)
-      return
-    }
-    if (signal?.aborted) { onAbort(); return }
-    signal?.addEventListener('abort', onAbort, { once: true })
-    timer = view.setTimeout(() => {
-      cleanup()
-      resolve()
-    }, duration)
-  })
+  if (signal?.aborted) return Promise.reject(createAbortError())
+  const reset = () => { el.style.transition = '' }
+  try {
+    setup()
+    el.offsetHeight // eslint-disable-line no-unused-expressions
+    el.style.transition = props.split(',').map(p => `${p.trim()} ${duration}ms ease`).join(',')
+    go()
+  } catch (error) {
+    reset()
+    return Promise.reject(error)
+  }
+  return waitForTimer(duration, signal, view, reset)
 }
 
 /**
@@ -53,31 +31,43 @@ export function cssTransition(el, setup, go, duration, props = 'transform,opacit
  * @returns {Promise<void>}
  */
 export function animationFrame(callback, signal, view = globalThis) {
+  return animationFrames(() => { callback(); return false }, signal, view)
+}
+
+/** The step returns true while more frames are needed. Reset synchronously
+ * before an abort listener can hand the same elements to a new transition. */
+export function animationFrames(step, signal, view, reset = undefined) {
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(createAbortError())
-      return
+    let frame = null
+    let settled = false
+    const finish = (...errors) => {
+      if (settled) return
+      settled = true
+      try { signal?.removeEventListener('abort', onAbort) } catch (error) { errors.push(error) }
+      try { if (frame !== null) view.cancelAnimationFrame(frame) } catch (error) { errors.push(error) }
+      try { reset?.(errors.length === 0) } catch (error) { errors.push(error) }
+      if (errors.length) reject(errors[0])
+      else resolve()
     }
-
-    let frame = 0
-    const cleanup = () => signal?.removeEventListener('abort', onAbort)
-    const onAbort = () => {
-      view.cancelAnimationFrame(frame)
-      cleanup()
-      reject(createAbortError())
+    const onAbort = () => finish(createAbortError())
+    const schedule = () => {
+      if (settled) return
+      frame = view.requestAnimationFrame(tick)
+      if (settled) view.cancelAnimationFrame(frame)
     }
-
-    signal?.addEventListener('abort', onAbort, { once: true })
-    frame = view.requestAnimationFrame(() => {
+    const tick = timestamp => {
+      if (settled) return
+      frame = null
       try {
-        callback()
-        resolve()
-      } catch (error) {
-        reject(error)
-      } finally {
-        cleanup()
-      }
-    })
+        if (step(timestamp)) schedule()
+        else finish()
+      } catch (error) { finish(error) }
+    }
+    if (signal?.aborted) return onAbort()
+    try {
+      signal?.addEventListener('abort', onAbort, { once: true })
+      schedule()
+    } catch (error) { finish(error) }
   })
 }
 
@@ -88,27 +78,35 @@ export function animationFrame(callback, signal, view = globalThis) {
  * @returns {Promise<void>}
  */
 export function animationDelay(duration, signal, view = globalThis) {
+  return waitForTimer(duration, signal, view)
+}
+
+function waitForTimer(duration, signal, view, reset) {
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(createAbortError())
-      return
-    }
-
     let timer = null
-    const cleanup = () => {
-      if (timer !== null) view.clearTimeout(timer)
-      signal?.removeEventListener('abort', onAbort)
+    let settled = false
+    const finish = (...failures) => {
+      if (settled) return
+      settled = true
+      // Attempt every release. Preserve the original cancellation or
+      // scheduling error, even if a host cleanup hook also fails.
+      try { signal?.removeEventListener('abort', onAbort) } catch (error) { failures.push(error) }
+      try { if (timer !== null) view.clearTimeout(timer) } catch (error) { failures.push(error) }
+      try { reset?.() } catch (error) { failures.push(error) }
+      if (failures.length) reject(failures[0])
+      else resolve()
     }
-    const onAbort = () => {
-      cleanup()
-      reject(createAbortError())
-    }
+    const onAbort = () => finish(createAbortError())
+    if (signal?.aborted) return onAbort()
 
-    signal?.addEventListener('abort', onAbort, { once: true })
-    timer = view.setTimeout(() => {
-      cleanup()
-      resolve()
-    }, duration)
+    try {
+      signal?.addEventListener('abort', onAbort, { once: true })
+      if (settled) return
+      timer = view.setTimeout(() => finish(), duration)
+      if (settled) view.clearTimeout(timer)
+    } catch (error) {
+      finish(error)
+    }
   })
 }
 
@@ -126,8 +124,9 @@ export function createAbortError() {
  * @param {HTMLElement} container
  * @param {number} cols
  * @param {number} rows
+ * @param {AbortSignal} [signal]
  */
-export function scatterTiles(img, container, cols, rows) {
+export function scatterTiles(img, container, cols, rows, signal) {
   const cr = container.getBoundingClientRect()
   const ir = img.getBoundingClientRect()
   const document = container.ownerDocument ?? globalThis.document
@@ -150,7 +149,62 @@ export function scatterTiles(img, container, cols, rows) {
     }
   }
   container.appendChild(grid)
-  return { grid, tiles }
+  const visibility = img.style.visibility
+  img.style.visibility = 'hidden'
+  // Release synchronously on cancellation, before another slide can reuse
+  // the image. A delayed finally must not reset its new visibility.
+  let released = false
+  const dispose = () => {
+    if (released) return
+    released = true
+    signal?.removeEventListener('abort', dispose)
+    img.style.visibility = visibility
+    grid.remove()
+  }
+  if (signal?.aborted) dispose()
+  else signal?.addEventListener('abort', dispose, { once: true })
+  return { grid, tiles, dispose }
+}
+
+/** @typedef {ReturnType<typeof scatterTiles>['tiles'][number]} Tile */
+/** Run the same two image phases for tiled transitions. Each animation
+ * controls its grid, timing and tile styles. Both grids belong to this run.
+ * @param {HTMLElement} current
+ * @param {HTMLElement} next
+ * @param {number} duration
+ * @param {AbortSignal | undefined} signal
+ * @param {{ cols: number, rows: number, half: number,
+ *   enterFrom: (tile: Tile) => string, animate: (tile: Tile, entering: boolean) => void }} effect
+ */
+export async function transitionTiles(current, next, duration, signal, effect) {
+  const img = current.querySelector('img')
+  if (!img) return transitionPair(current, next, duration, signal)
+
+  const view = current.ownerDocument?.defaultView ?? globalThis
+  const { cols, rows, half, enterFrom, animate } = effect
+  const first = scatterTiles(img, current, cols, rows, signal)
+  let second
+  try {
+    await animationFrame(() => first.tiles.forEach(tile => animate(tile, false)), signal, view)
+    await animationDelay(half, signal, view)
+    if (signal?.aborted) return
+    first.dispose()
+    current.style.display = 'none'
+    next.style.display = ''
+
+    const nextImg = next.querySelector('img')
+    if (!nextImg) return
+    second = scatterTiles(nextImg, next, cols, rows, signal)
+    for (const tile of second.tiles) {
+      tile.el.style.transform = enterFrom(tile)
+      tile.el.style.opacity = '0'
+    }
+    await animationFrame(() => second.tiles.forEach(tile => animate(tile, true)), signal, view)
+    await animationDelay(half, signal, view)
+  } finally {
+    first.dispose()
+    second?.dispose()
+  }
 }
 
 export function scatterTransform(cx, cy, dir) {
@@ -197,34 +251,67 @@ export function fadeExit(overlay, duration, signal) {
 }
 
 /**
- * Fade fallback for tile animations when no image is available.
+ * Reveal the next slide through an animated CSS clip path.
+ * @param {HTMLElement} current
+ * @param {HTMLElement} next
+ * @param {string} from
+ * @param {string} to
+ * @param {number} duration
+ * @param {AbortSignal} [signal]
+ */
+export async function revealSlide(current, next, from, to, duration, signal) {
+  next.style.display = ''
+  next.style.opacity = '1'
+  next.style.zIndex = '2'
+  next.style.clipPath = from
+  await cssTransition(next, () => {}, () => { next.style.clipPath = to }, duration, 'clip-path', signal)
+  if (signal?.aborted) return
+  current.style.display = 'none'
+  next.style.clipPath = ''
+  next.style.zIndex = ''
+}
+
+/**
+ * Move the outgoing and incoming slides together, with optional fades.
  * @param {HTMLElement} current
  * @param {HTMLElement} next
  * @param {number} duration
  * @param {AbortSignal} [signal]
+ * @param {{ incoming: string, outgoing: string, rest: {transform: string, opacity?: string},
+ *   fadeIn?: boolean, fadeOut?: boolean }} [motion]
  * @returns {Promise<void>}
  */
-export function fadeFallback(current, next, duration, signal) {
+export async function transitionPair(current, next, duration, signal, motion) {
+  const fadeIn = motion?.fadeIn !== false
   next.style.display = ''
-  next.style.opacity = '0'
-  return Promise.all([
+  next.style.opacity = fadeIn ? '0' : '1'
+  if (motion) next.style.transform = motion.incoming
+  await Promise.all([
     cssTransition(current,
-      () => { current.style.opacity = '1' },
-      () => { current.style.opacity = '0' },
-      duration,
-      'transform,opacity',
-      signal,
+      () => Object.assign(current.style, motion?.rest ?? { opacity: '1' }),
+      () => {
+        if (motion?.fadeOut !== false) current.style.opacity = '0'
+        if (motion) current.style.transform = motion.outgoing
+      },
+      duration, 'transform,opacity', signal,
     ),
     cssTransition(next,
       () => {},
-      () => { next.style.opacity = '1' },
-      duration,
-      'transform,opacity',
-      signal,
+      () => {
+        if (fadeIn) next.style.opacity = '1'
+        if (motion) next.style.transform = motion.rest.transform
+      },
+      duration, 'transform,opacity', signal,
     ),
-  ]).then(() => {
-    current.style.display = 'none'
-    current.style.opacity = ''
-    next.style.opacity = ''
-  })
+  ])
+  if (signal?.aborted) return
+  current.style.display = 'none'
+  current.style.opacity = ''
+  if (fadeIn) next.style.opacity = ''
+  if (motion) {
+    current.style.transform = ''
+    next.style.transform = ''
+  }
 }
+
+export { transitionPair as crossFade, transitionPair as fadeFallback }

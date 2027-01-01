@@ -19,7 +19,7 @@ AnimationManager.register('flip', {
       duration,
       'transform,opacity',
       signal,
-    ).then(() => { overlay.style.perspective = '' })
+    ).then(() => { if (!signal?.aborted) overlay.style.perspective = '' })
   },
   transition(current, next, direction, duration, signal) {
     const parent = current.parentElement
@@ -37,6 +37,7 @@ AnimationManager.register('flip', {
       'transform,opacity',
       signal,
     ).then(() => {
+      if (signal?.aborted) return
       current.style.display = 'none'
       current.style.transform = ''
       current.style.opacity = ''
@@ -48,6 +49,7 @@ AnimationManager.register('flip', {
         signal,
       )
     }).then(() => {
+      if (signal?.aborted) return
       next.style.transform = ''
       next.style.opacity = ''
       if (parent) parent.style.perspective = ''

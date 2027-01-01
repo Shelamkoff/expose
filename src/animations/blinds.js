@@ -14,8 +14,7 @@ AnimationManager.register('blinds', {
     next.style.display = ''
     next.style.opacity = '1'
 
-    const { grid, tiles } = scatterTiles(img, current, STRIPS, 1)
-    img.style.visibility = 'hidden'
+    const { grid, tiles, dispose } = scatterTiles(img, current, STRIPS, 1, signal)
     grid.style.perspective = '800px'
 
     try {
@@ -32,10 +31,9 @@ AnimationManager.register('blinds', {
         })
       }, signal, view)
       await animationDelay(duration, signal, view)
-      current.style.display = 'none'
+      if (!signal?.aborted) current.style.display = 'none'
     } finally {
-      grid.remove()
-      img.style.visibility = ''
+      dispose()
     }
   },
 })

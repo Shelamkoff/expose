@@ -111,6 +111,7 @@ export class ZoomManager {
     this.#container.addEventListener('pointerdown', this.#onPointerDown)
     this.#container.addEventListener('pointermove', this.#onPointerMove)
     this.#container.addEventListener('pointerup', this.#onPointerUp)
+    this.#container.addEventListener('lostpointercapture', this.#onPointerUp)
     this.#container.addEventListener('pointercancel', this.#onPointerUp)
     this.#container.addEventListener('click', this.#onClick)
 
@@ -127,6 +128,7 @@ export class ZoomManager {
     this.#container.removeEventListener('pointerdown', this.#onPointerDown)
     this.#container.removeEventListener('pointermove', this.#onPointerMove)
     this.#container.removeEventListener('pointerup', this.#onPointerUp)
+    this.#container.removeEventListener('lostpointercapture', this.#onPointerUp)
     this.#container.removeEventListener('pointercancel', this.#onPointerUp)
     this.#container.removeEventListener('click', this.#onClick)
 
@@ -239,22 +241,25 @@ export class ZoomManager {
   #handlePointerDown(e) {
     if (!this.#target || (e.pointerType === 'mouse' && e.button !== 0)) return
 
+    const container = this.#container
+    try { container.setPointerCapture(e.pointerId) } catch { return }
+    if (container !== this.#container) return
     this.#pointers.set(e.pointerId, e)
-    this.#container.setPointerCapture(e.pointerId)
+    this.#rebaseGesture()
+  }
 
-    if (this.#pointers.size === 1 && this.#scale > 1) {
-      // Start pan
-      this.#isPanning = true
-      this.#panStartX = e.clientX
-      this.#panStartY = e.clientY
+  #rebaseGesture() {
+    this.#isPanning = this.#pointers.size === 1 && this.#scale > 1
+    this.#pinchStartDist = 0
+    if (this.#isPanning) {
+      const remaining = this.#pointers.values().next().value
+      this.#panStartX = remaining.clientX
+      this.#panStartY = remaining.clientY
       this.#panStartTX = this.#translateX
       this.#panStartTY = this.#translateY
     } else if (this.#pointers.size === 2) {
-      // Start pinch
-      this.#isPanning = false
-      const [p1, p2] = [...this.#pointers.values()]
+      const [p1, p2] = this.#pointers.values()
       this.#pinchStartDist = this.#pointerDist(p1, p2)
-      if (this.#pinchStartDist <= 0) return
       this.#pinchStartScale = this.#scale
     }
     this.#syncSwipeOwnership()
@@ -294,25 +299,14 @@ export class ZoomManager {
 
   /** @param {PointerEvent} e */
   #handlePointerUp(e) {
-    this.#pointers.delete(e.pointerId)
-    try {
-      if (this.#container?.hasPointerCapture(e.pointerId)) this.#container.releasePointerCapture(e.pointerId)
-    } catch { /* pointer capture may already have ended */ }
-
-    if (this.#pointers.size < 2) {
-      this.#pinchStartDist = 0
+    if (e.type === 'lostpointercapture' && e.target !== this.#container) return
+    if (!this.#pointers.delete(e.pointerId)) return
+    if (e.type !== 'lostpointercapture') {
+      try {
+        if (this.#container?.hasPointerCapture(e.pointerId)) this.#container.releasePointerCapture(e.pointerId)
+      } catch { /* pointer capture may already have ended */ }
     }
-    if (this.#pointers.size === 1 && this.#scale > 1) {
-      const remaining = this.#pointers.values().next().value
-      this.#isPanning = true
-      this.#panStartX = remaining.clientX
-      this.#panStartY = remaining.clientY
-      this.#panStartTX = this.#translateX
-      this.#panStartTY = this.#translateY
-    } else if (this.#pointers.size === 0) {
-      this.#isPanning = false
-    }
-    this.#syncSwipeOwnership()
+    this.#rebaseGesture()
   }
 
   #releasePointers() {

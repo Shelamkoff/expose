@@ -104,7 +104,9 @@ server.on('error', error => {
 })
 
 server.listen(port, host, () => {
-  console.log(`Expose demo: http://${host}:${port}${entryPath}`)
+  const { port: boundPort } = server.address()
+  console.log(`Expose demo: http://${host}:${boundPort}${entryPath}`)
+  process.send?.({ port: boundPort })
 })
 
 for (const signal of ['SIGINT', 'SIGTERM']) {

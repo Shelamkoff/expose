@@ -20,6 +20,43 @@ test('a failed plugin installation is atomic', () => {
   gallery.destroy()
 })
 
+test('a failed plugin releases only its own copy of a shared callback', () => {
+  const gallery = new Expose([])
+  let calls = 0
+  const handler = () => calls++
+  try {
+    gallery.on('slides:change', handler)
+    assert.throws(() => gallery.use({ name: 'failed', install(ctx) {
+      ctx.on('slides:change', handler)
+      throw new Error('failed')
+    } }), /failed/)
+    gallery.addSlide({ src: '/first.jpg' })
+    assert.equal(calls, 1)
+    gallery.use({ name: 'ok', install(ctx) {
+      ctx.on('slides:change', handler)
+      ctx.on('slides:change', handler)
+    } })
+    gallery.addSlide({ src: '/second.jpg' })
+    assert.equal(calls, 3)
+  } finally { gallery.destroy() }
+})
+
+test('plugin callbacks in a pending event snapshot cannot run after teardown', () => {
+  const gallery = new Expose([])
+  const calls = []
+  gallery.on('slides:change', () => gallery.destroy())
+  gallery.use({
+    name: 'probe',
+    install(ctx) {
+      ctx.on('slides:change', () => calls.push('on'))
+      ctx.once('slides:change', () => calls.push('once'))
+    },
+    destroy() { calls.push('destroy') },
+  })
+  gallery.addSlide({ src: '/a.jpg' })
+  assert.deepEqual(calls, ['destroy'])
+})
+
 test('a nested installation cannot overwrite a plugin of the same name', () => {
   const gallery = new Expose([])
   const nested = { name: 'duplicate', install() {} }
@@ -89,6 +126,28 @@ test('a plugin instance has one owner and can be reused after destroy', () => {
   first.destroy()
   assert.doesNotThrow(() => second.use(plugin))
   second.destroy()
+})
+
+for (const action of ['close', 'destroy']) test('aborting download cannot restart it during ' + action, async t => {
+  const plugin = createDownload()
+  let open = true, close, nested
+  const fetch = t.mock.method(globalThis, 'fetch', (_url, { signal }) => {
+    signal.addEventListener('abort', () => { nested = plugin.download() }, { once: true })
+    return Promise.resolve({ ok: false, status: 404 })
+  })
+  plugin.install({
+    isOpen: () => open,
+    getSlide: () => ({ src: 'https://example.test/image.jpg', download: true }),
+    toolbar: { add() {}, remove() {} },
+    on(event, handler) { if (event === 'close') close = handler; return () => {} },
+  })
+  try {
+    const pending = plugin.download()
+    if (action === 'close') { open = false; close() }
+    else plugin.destroy()
+    await Promise.all([pending, nested, plugin.download()])
+    assert.equal(fetch.mock.callCount(), 1)
+  } finally { plugin.destroy() }
 })
 
 test('download request is aborted when the gallery closes', async () => {
@@ -201,6 +260,90 @@ test('autoplay stops immediately when slides are reduced to one', () => {
     assert.equal(plugin.isActive(), false)
     assert.equal(changes.filter(event => event === 'autoplay:stop').length, 1)
   } finally { plugin.destroy() }
+})
+
+test('long autoplay intervals wait for the full delay without overflowing the native timer', async t => {
+  const timers = new Map()
+  const view = {
+    setTimeout(callback, delay) { timers.set(callback, delay); return callback },
+    clearTimeout(callback) { timers.delete(callback) },
+  }
+  let moves = 0
+  const player = createAutoplay({ interval: 2 ** 31 + 49 })
+  player.install({
+    options: { loop: true, ownerDocument: { defaultView: view } },
+    isOpen: () => true, getSlideCount: () => 2,
+    next: async () => { moves++ },
+    emit() {}, on() { return () => {} },
+    toolbar: { add() {}, remove() {}, setToggleState() {} },
+  })
+  t.after(() => player.destroy())
+  const elapse = async delay => {
+    assert.deepEqual([...timers.values()], [delay])
+    const [callback] = timers.keys()
+    timers.delete(callback)
+    await callback()
+  }
+  player.start()
+  await elapse(2147483647)
+  assert.equal(moves, 0)
+  await elapse(50)
+  assert.equal(moves, 1)
+  await elapse(2147483647)
+  player.stop()
+  assert.equal(timers.size, 0)
+})
+
+function autoplaySession(t) {
+  const timers = new Map()
+  let nextId = 0
+  const view = {
+    setTimeout(callback) { timers.set(++nextId, callback); return nextId },
+    clearTimeout(id) { timers.delete(id) },
+  }
+  let fail, complete
+  const first = new Promise((resolve, reject) => { complete = resolve; fail = reject })
+  const listeners = new Map()
+  const events = []
+  const player = createAutoplay()
+  t.mock.method(console, 'error', () => {})
+  player.install({
+    options: { loop: true, ownerDocument: { defaultView: view } },
+    isOpen: () => true,
+    getSlideCount: () => 2,
+    next: () => first,
+    emit: name => events.push(name),
+    on(name, fn) { listeners.set(name, fn); return () => listeners.delete(name) },
+    toolbar: { add() {}, remove() {}, setToggleState() {} },
+  })
+  t.after(() => player.destroy())
+  player.start()
+  const tick = timers.get(1)
+  timers.delete(1)
+  return { player, timers, events, listeners, fail, complete, pending: tick() }
+}
+
+test('autoplay waits for navigation to finish even if the slide changes first', async t => {
+  const { timers, listeners, complete, pending } = autoplaySession(t)
+  listeners.get('slide:change')()
+  listeners.get('slides:change')()
+  assert.equal(timers.size, 0)
+  complete()
+  await pending
+  assert.deepEqual([...timers.keys()], [2])
+  listeners.get('slide:change')()
+  assert.deepEqual([...timers.keys()], [3])
+})
+
+test('an earlier navigation failure cannot stop a restarted autoplay session', async t => {
+  const { player, timers, events, fail, pending } = autoplaySession(t)
+  player.stop()
+  player.start()
+  fail(new Error('previous navigation failed'))
+  await pending
+  assert.equal(player.isActive(), true)
+  assert.deepEqual([...timers.keys()], [2])
+  assert.deepEqual(events, ['autoplay:start', 'autoplay:stop', 'autoplay:start'])
 })
 
 test('autoplay stops and reports a rejected navigation', async () => {

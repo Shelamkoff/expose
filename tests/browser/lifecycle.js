@@ -469,6 +469,18 @@ async function run() {
   const originalMatchMedia = window.matchMedia
   window.matchMedia = () => ({ matches: true })
   try {
+    const { createThumbnails } = await import('../../src/plugins/thumbnails.js')
+    const strip = new Expose(Array.from({ length: 40 }, () => ({ src: pixel })), {
+      animation: 'none', plugins: [createThumbnails()],
+    })
+    try {
+      await strip.open(39)
+      const bounds = document.querySelector('.expose__thumbnails').getBoundingClientRect()
+      const active = document.querySelector('.expose__thumb--active').getBoundingClientRect()
+      const center = active.left + active.width / 2
+      assert(center >= bounds.left && center <= bounds.right, 'initial active thumbnail is outside the visible strip')
+    } finally { strip.destroy() }
+
     const reducedMotion = new Expose(slides.slice(0, 2), { animation: 'blinds', animationDuration: 2_000 })
     await reducedMotion.open()
     const started = performance.now()

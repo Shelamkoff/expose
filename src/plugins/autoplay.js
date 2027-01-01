@@ -16,9 +16,8 @@ export function createAutoplay(options = {}) {
   let ctx = null
   /** @type {Array<() => void>} */
   let unsubs = []
-  /** @type {ReturnType<typeof setTimeout> | null} */
-  let timer = null
-  let timerHost = globalThis
+  /** @type {{ host: Pick<typeof globalThis, 'clearTimeout'>, id: ReturnType<typeof setTimeout> | null } | null} */
+  let pending = null
   let active = false
   /** @type {HTMLElement | null} */
   let bar = null
@@ -29,7 +28,7 @@ export function createAutoplay(options = {}) {
   }
 
   function showBar() {
-    if (!bar) return
+    if (!bar || !active) return
     bar.style.display = ''
     bar.style.animationDuration = interval + 'ms'
     bar.classList.remove('expose__autoplay-bar--active')
@@ -43,12 +42,10 @@ export function createAutoplay(options = {}) {
     bar.style.display = 'none'
   }
 
-  function restartBar() {
-    if (!bar || !active) return
-    bar.classList.remove('expose__autoplay-bar--active')
-    void bar.offsetWidth
-    bar.style.animationDuration = interval + 'ms'
-    bar.classList.add('expose__autoplay-bar--active')
+  function cancelStep() {
+    const step = pending
+    pending = null
+    if (step?.id != null) step.host.clearTimeout(step.id)
   }
 
   function syncInactiveUi() {
@@ -82,10 +79,7 @@ export function createAutoplay(options = {}) {
       return false
     }
     active = false
-    if (timer !== null) {
-      timerHost.clearTimeout(timer)
-      timer = null
-    }
+    cancelStep()
     ctx?.toolbar.setToggleState('autoplay', false)
     hideBar()
     ctx?.emit('autoplay:stop')
@@ -97,14 +91,26 @@ export function createAutoplay(options = {}) {
     else start()
   }
 
-  /** @param {import('../types').PluginContext} context */
-  function schedule(context) {
-    if (timer !== null) timerHost.clearTimeout(timer)
+  /** @param {import('../types').PluginContext} context
+   * @param {number} [remaining]
+   */
+  function schedule(context, remaining = interval) {
+    cancelStep()
     if (!active) return
-    timerHost = context.getOverlay?.()?.ownerDocument?.defaultView ?? context.options?.ownerDocument?.defaultView ?? globalThis
-    timer = timerHost.setTimeout(async () => {
-      timer = null
+    const host = context.getOverlay?.()?.ownerDocument?.defaultView ?? context.options?.ownerDocument?.defaultView ?? globalThis
+    // Keep ownership through next(). A stopped session may finish after a restart.
+    const step = { host, id: /** @type {ReturnType<typeof setTimeout> | null} */ (null) }
+    pending = step
+    // A native timer converts delays above the signed 32-bit limit to near zero.
+    const delay = Math.min(remaining, 2147483647)
+    step.id = host.setTimeout(async () => {
+      if (pending !== step) return
+      step.id = null
       if (!active || !context.isOpen()) return
+      if (remaining > delay) {
+        schedule(context, remaining - delay)
+        return
+      }
       if (isAtEnd(context)) {
         stop()
         return
@@ -112,12 +118,14 @@ export function createAutoplay(options = {}) {
       try {
         await context.next()
       } catch (error) {
-        stop()
-        console.error('Expose: autoplay navigation failed', error)
+        if (pending === step) stop()
+        try { console.error('Expose: autoplay navigation failed', error) } catch {}
         return
       }
-      if (active && !timer) schedule(context)
-    }, interval)
+      if (pending !== step) return
+      schedule(context)
+      showBar()
+    }, delay)
   }
 
   return {
@@ -135,6 +143,18 @@ export function createAutoplay(options = {}) {
         onStateChange: (isActive) => isActive ? ICONS.pause : ICONS.play,
       })
 
+      const onSlidesChanged = () => {
+        if (!active) return
+        if (isAtEnd(context)) {
+          stop()
+          return
+        }
+        // A slide event can arrive before the current navigation settles.
+        if (pending?.id === null) return
+        schedule(context)
+        showBar()
+      }
+
       unsubs.push(
         context.on('open', () => {
           const overlay = context.getOverlay()
@@ -146,25 +166,8 @@ export function createAutoplay(options = {}) {
           overlay.appendChild(bar)
         }),
 
-        context.on('slide:change', () => {
-          if (!active) return
-          if (isAtEnd(context)) {
-            stop()
-            return
-          }
-          schedule(context)
-          restartBar()
-        }),
-
-        context.on('slides:change', () => {
-          if (!active) return
-          if (isAtEnd(context)) {
-            stop()
-            return
-          }
-          schedule(context)
-          restartBar()
-        }),
+        context.on('slide:change', onSlidesChanged),
+        context.on('slides:change', onSlidesChanged),
 
         context.on('close', () => {
           stop()

@@ -24,22 +24,21 @@ function isHtmlElement(element) {
 
 function reportError(report, error) {
   try {
-    report(error)
+    const result = report(error)
+    if (result != null) void Promise.resolve(result).catch(() => {})
   } catch {
     // A host logger must not interrupt lifecycle recovery.
   }
 }
 
-function destroyPlugin(plugin, onError) {
+function runCleanup(cleanup, onError) {
   const reportFailure = error => reportError(onError, error)
 
   try {
-    const result = plugin.destroy?.()
+    const result = cleanup()
     // Teardown is synchronous by contract, but observe erroneous Promise
     // returns so a rejecting extension cannot create unhandled rejections.
-    if (result && typeof result.then === 'function') {
-      void Promise.resolve(result).catch(reportFailure)
-    }
+    if (result != null) void Promise.resolve(result).catch(reportFailure)
   } catch (error) {
     reportFailure(error)
   }
@@ -338,7 +337,7 @@ export class Expose {
       }
       this.#plugins.set(name, { plugin, context, cleanupContext: cleanup })
     } catch (error) {
-      destroyPlugin(plugin, () => { /* preserve the installation error */ })
+      runCleanup(() => plugin.destroy?.(), () => { /* preserve the installation error */ })
       cleanup()
       ownedPluginInstances.delete(plugin)
       throw error
@@ -369,16 +368,34 @@ export class Expose {
     const assertActive = () => {
       if (!contextActive) throw new Error('Expose: plugin context is inactive')
     }
-    const trackSubscription = (unsubscribe) => {
-      let active = true
-      const tracked = () => {
-        if (!active) return
-        active = false
-        subscriptions.delete(tracked)
-        unsubscribe()
+    // EventBus deduplicates by function. Give this plugin its own callbacks
+    // and revoke them even if an emission already captured its listeners.
+    const handlers = new Map()
+    const subscribe = (event, handler, once = false) => {
+      assertActive()
+      if (typeof handler !== 'function') throw new TypeError('Expose: event handler must be a function')
+      const existing = !once && handlers.get(event)?.get(handler)
+      if (existing) return existing
+      const unsubscribe = () => {
+        if (!subscriptions.delete(unsubscribe)) return
+        if (!once) {
+          const group = handlers.get(event)
+          group.delete(handler)
+          if (!group.size) handlers.delete(event)
+        }
+        remove()
       }
-      subscriptions.add(tracked)
-      return tracked
+      const remove = this.#events.on(event, (...args) => {
+        if (!contextActive || !subscriptions.has(unsubscribe)) return
+        if (once) unsubscribe()
+        return handler(...args)
+      })
+      subscriptions.add(unsubscribe)
+      if (!once) {
+        if (!handlers.has(event)) handlers.set(event, new Map())
+        handlers.get(event).set(handler, unsubscribe)
+      }
+      return unsubscribe
     }
 
     const { plugins: _plugins, ...publicOptions } = this.#options
@@ -388,20 +405,8 @@ export class Expose {
     )))
     const context = Object.freeze({
       // Events
-      on: (event, handler) => {
-        assertActive()
-        return trackSubscription(this.#events.on(event, handler))
-      },
-      once: (event, handler) => {
-        assertActive()
-        let tracked
-        const unsubscribe = this.#events.once(event, (...args) => {
-          tracked?.()
-          return handler(...args)
-        })
-        tracked = trackSubscription(unsubscribe)
-        return tracked
-      },
+      on: (event, handler) => subscribe(event, handler),
+      once: (event, handler) => subscribe(event, handler, true),
       emit: (event, ...args) => {
         assertActive()
         return this.#events.emit(event, ...args)
@@ -617,12 +622,18 @@ export class Expose {
     return operation
   }
 
+  #abortAnimation() {
+    const controller = this.#animationController
+    this.#animationController = null
+    controller?.abort()
+  }
+
   async #performClose() {
     if (this.#destroyed || !this.#isOpen) return
     const interruptingAnimation = this.#isAnimating
     const lifecycleVersion = ++this.#lifecycleVersion
-    this.#animationController?.abort()
-    this.#animationController = null
+    this.#abortAnimation()
+    if (this.#destroyed) return
 
     // Notify plugins — they clean up their DOM here
     this.#events.emit('close')
@@ -713,8 +724,8 @@ export class Expose {
       const generation = ++this.#lifecycleVersion
       const isCurrent = () => !this.#destroyed && this.#isOpen && !this.#closing
         && this.#slideContainer !== null && this.#lifecycleVersion === generation
-      this.#animationController?.abort()
-      this.#animationController = null
+      this.#abortAnimation()
+      if (!isCurrent()) return
       this.#isAnimating = false
       this.#clearSlideElements()
       if (!isCurrent()) return
@@ -777,7 +788,13 @@ export class Expose {
     if (removed) {
       // Unregister ownership before invoking application-defined teardown.
       this.#slideElements.delete(index)
-      this.#disposeSlideEntry(removed)
+      // Cleanup can append another slide and preload its neighbors while
+      // the retiring index is still part of the collection.
+      this.#renderingSlides.set(index, generation)
+      try { this.#disposeSlideEntry(removed) }
+      finally {
+        if (this.#renderingSlides.get(index) === generation) this.#renderingSlides.delete(index)
+      }
       if (this.#destroyed || this.#closing || this.#lifecycleVersion !== generation) return
     }
 
@@ -819,8 +836,7 @@ export class Expose {
     if (this.#destroyed) return
     this.#destroyed = true
     this.#lifecycleVersion += 1
-    this.#animationController?.abort()
-    this.#animationController = null
+    this.#abortAnimation()
     this.#closePromise = null
     this.#closing = false
     this.#isAnimating = false
@@ -833,7 +849,7 @@ export class Expose {
     for (let i = plugins.length - 1; i >= 0; i--) {
       const { plugin, cleanupContext } = plugins[i]
       try {
-        destroyPlugin(plugin, error => console.error(`Expose: plugin "${plugin.name}" failed to destroy`, error))
+        runCleanup(() => plugin.destroy?.(), error => console.error(`Expose: plugin "${plugin.name}" failed to destroy`, error))
       } finally {
         cleanupContext()
         ownedPluginInstances.delete(plugin)
@@ -1077,7 +1093,7 @@ export class Expose {
 
       if (wasTopmost) {
         const underneath = state.instances.at(-1)
-        if (underneath?.#overlay) {
+        if (underneath && underneath.#overlay) {
           const target = previousFocus?.isConnected && underneath.#overlay.contains(previousFocus)
             ? previousFocus : underneath.#overlay
           target.focus({ preventScroll: true })
@@ -1103,14 +1119,7 @@ export class Expose {
 
   #disposeSlideEntry(entry) {
     try {
-      const pending = entry.cleanup?.()
-      if (pending && typeof pending.then === 'function') {
-        void Promise.resolve(pending).catch(error => {
-          console.error('Expose: slide cleanup failed', error)
-        })
-      }
-    } catch (error) {
-      console.error('Expose: slide cleanup failed', error)
+      runCleanup(() => entry.cleanup?.(), error => console.error('Expose: slide cleanup failed', error))
     } finally {
       entry.el.remove()
     }

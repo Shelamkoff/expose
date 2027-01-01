@@ -80,6 +80,39 @@ test('pinching acquires and releases a swipe-navigation claim', () => {
   assert.equal(claims.at(-1), false)
 })
 
+test('zoom releases a lost contact without treating a child capture as its own', () => {
+  const container = new FakeContainer()
+  let blocked
+  const manager = new ZoomManager({ emit() {}, setSwipeBlocked(value) { blocked = value } }, {})
+  manager.attach(container)
+  try {
+    container.dispatch('pointerdown')
+    container.dispatch('pointerdown', { pointerId: 2 })
+    assert.equal(blocked, true)
+    container.dispatch('lostpointercapture', { target: container.image })
+    assert.equal(blocked, true)
+    container.dispatch('lostpointercapture', { target: container })
+    assert.equal(blocked, false)
+    container.setPointerCapture = () => { throw new Error('detached') }
+    container.dispatch('pointerdown', { pointerId: 3, clientX: 75 })
+    assert.equal(blocked, false)
+  } finally { manager.destroy() }
+})
+
+test('pinch starts from the distance of the two remaining fingers', () => {
+  const container = new FakeContainer()
+  const manager = new ZoomManager({ emit() {} }, { zoomMin: 1, zoomMax: 4 })
+  manager.attach(container)
+  try {
+    container.dispatch('pointerdown', { pointerId: 1, clientX: 10 })
+    container.dispatch('pointerdown', { pointerId: 2, clientX: 20 })
+    container.dispatch('pointerdown', { pointerId: 3, clientX: 100 })
+    container.dispatch('pointerup', { pointerId: 1 })
+    container.dispatch('pointermove', { pointerId: 3, clientX: 101 })
+    assert.equal(manager.getScale(), 81 / 80)
+  } finally { manager.destroy() }
+})
+
 test('a zoomMin above one still permits panning and owns horizontal gestures', () => {
   const container = new FakeContainer()
   const claims = []
